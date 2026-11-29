@@ -1,0 +1,3 @@
+# build output (run build.ps1 to make it)
+bin/
+*.tmp
