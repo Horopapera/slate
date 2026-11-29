@@ -43,7 +43,7 @@ if (-not (Test-Path $ico)) {
 
 $setup = "$here\bin\SlateSetup.exe"
 $iconArg = @(); if (Test-Path $ico) { $iconArg = @("/win32icon:$ico") }
-& $csc @common @iconArg "/out:$setup" "/resource:$out,Slate.Payload" @(Refs $base) "$here\setup\Setup.cs"
+& $csc @common @iconArg "/out:$setup" "/resource:$out,Slate.Payload" @(Refs $base) "$here\setup\Setup.cs" "$here\src\Outside.cs"
 if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
 "Built $setup"
 

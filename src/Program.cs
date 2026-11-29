@@ -131,6 +131,17 @@ namespace Slate
             if (args.Length >= 2 && args[0] == "--selftest") return SelfTest.Run(args[1]);
             if (args.Length >= 1 && args[0] == "--glasslab") return GlassLab.Run();
             if (args.Length >= 1 && args[0] == "--quit") { Installer.AskRunningSlateToQuit(8000); return 0; }
+            if (args.Length >= 1 && args[0] == "--where") { Console.WriteLine(Outside.Package() ?? "outside any package"); return Outside.Package() == null ? 0 : 3; }
+            // Started from inside another app's package: the files and registry it would see are not the real ones (see Outside.cs).
+            if (!Paths.TestMode)
+            {
+                var package = Outside.Package();
+                if (package != null)
+                {
+                    if (Outside.Relaunch(args)) return 0;
+                    Log.Write("running inside the package " + package + " and could not restart outside it: saved apps may not be the real ones");
+                }
+            }
             // Puts the Windows taskbar back if an earlier Slate was stopped while hiding it. Used by the installer.
             if (args.Length >= 1 && args[0] == "--restore-taskbar") { try { Store.Load(); TaskbarControl.Enforce(false); } catch { } return 0; }
             if (args.Length >= 1 && args[0] == "--uninstall") return Installer.Uninstall(args.Contains("/quiet"));

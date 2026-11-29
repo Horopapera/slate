@@ -150,6 +150,10 @@ namespace SlateSetup
             int at = Array.FindIndex(args, a => a.Equals("/dir", StringComparison.OrdinalIgnoreCase));
             if (at >= 0 && at + 1 < args.Length) dir = args[at + 1];
 
+            // Started from inside another app's package, the install would land in that app's private copy of AppData
+            // and the registry, not the real ones (see src\Outside.cs). Hand over to a copy started outside it.
+            if (!test && Slate.Outside.Package() != null && Slate.Outside.Relaunch(args)) return 0;
+
             if (quiet || test)
             {
                 try { Install(dir, autostart, run && !test, test); return 0; }
