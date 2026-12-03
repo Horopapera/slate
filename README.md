@@ -3,10 +3,23 @@
 A lightweight glass side panel for Windows 11 that keeps the desktop clear: it houses your apps, tidies the desktop,
 and can stand in for the taskbar.
 
+## Install
+
+Download `SlateSetup.exe` from the [latest release](https://github.com/Horopapera/slate/releases/latest) and run it.
+
+- Windows 11, 64-bit. Nothing else to install: Slate uses the .NET Framework 4.8 that ships with Windows.
+- It installs for the current user only, under `%LOCALAPPDATA%\Programs\Slate`, and needs no administrator rights.
+- The installer is not code-signed, so Windows SmartScreen may show "Windows protected your PC". Choose **More info**,
+  then **Run anyway**. Each release lists the file's SHA-256 so you can check the download first:
+  `Get-FileHash SlateSetup.exe`.
+- To update, run the newer installer over the old one. Your apps, groups and settings are kept.
+- To remove it, use Settings > Apps > Installed apps > Slate > Uninstall.
+
 ## What it does
 
 - **Panel:** a frosted glass sidebar (docked rail, auto-hide, or a floating draggable widget) that spreads open on hover.
 - **Groups:** apps sit in folders. Opening a folder pops out a second glass panel with its apps as a cluster of tiles.
+- **Animated group icons:** a group can show a small glass icon (star, bolt, cube or grid) that plays a short loop while the pointer is on it. Right-click a group and choose Icon to pick one, or keep the mosaic of the apps inside.
 - **Open windows:** an "Open" folder lists running windows, with running markers on your own apps.
 - **Window switcher:** a list of open windows at the pointer, on a shortcut (hold and tap to step, let go to switch).
 - **Taskbar replacement:** optional. Hides the Windows taskbar and shows clock, volume, network and battery in the panel.
@@ -39,6 +52,8 @@ Runs the built-in self-test against throwaway folders and writes one PASS or FAI
 | `src\Core.cs` | Settings and storage, shell helpers, the desktop organiser |
 | `src\Sidebar.cs` | Theme, the panel window, folders and their pop-outs |
 | `src\Flyout.cs` | The folder pop-out window |
+| `src\Animated.cs`, `assets\icons` | The animated group icons and their frame sheets |
+| `tools\icon-sheets` | Makes a frame sheet from a clip of an object on black |
 | `src\Switcher.cs` | The window switcher |
 | `src\Taskbar.cs`, `src\Status.cs` | Open windows, taskbar control, volume, network, battery |
 | `src\Settings.cs` | The settings window |

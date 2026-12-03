@@ -14,8 +14,8 @@ using System.Windows.Threading;
 [assembly: System.Reflection.AssemblyTitle("Slate")]
 [assembly: System.Reflection.AssemblyProduct("Slate")]
 [assembly: System.Reflection.AssemblyDescription("A glass side panel for your apps, and a clear desktop")]
-[assembly: System.Reflection.AssemblyVersion("0.2.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.3.0.0")]
 
 namespace Slate
 {

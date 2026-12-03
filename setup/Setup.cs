@@ -22,14 +22,14 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Slate Setup")]
 [assembly: AssemblyProduct("Slate")]
-[assembly: AssemblyVersion("0.2.0.0")]
-[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
 
 namespace SlateSetup
 {
     public static class Program
     {
-        const string Version = "0.2.0";
+        const string Version = "0.3.0";
         const string QuitEventName = "Slate.Launcher.Quit";
         const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Slate";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
