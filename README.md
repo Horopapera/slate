@@ -60,3 +60,7 @@ Runs the built-in self-test against throwaway folders and writes one PASS or FAI
 | `src\Lab.cs`, `src\Lens.cs` | The glass (composition backdrop) and the edge lens |
 | `src\Program.cs`, `src\Install.cs` | Startup, shortcuts, self-test, install and uninstall |
 | `setup\Setup.cs` | The installer |
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
