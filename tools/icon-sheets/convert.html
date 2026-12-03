@@ -1,0 +1,109 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>converting</title>
+<style>body{background:#345;color:#fff;font:13px Segoe UI;padding:16px} canvas{display:block;margin:8px 0;max-width:100%;background:repeating-conic-gradient(#556 0 25%,#667 0 50%) 0 0/16px 16px}</style>
+</head>
+<body>
+<div id="log">starting</div>
+<script>
+// Turns each loop (glowing object on black) into one PNG sheet of transparent frames for Slate.
+// Sheet: COLS x ROWS cells of CELL pixels, frames in reading order. Alpha comes from brightness, since the background is black.
+const ICONS = ["star", "bolt", "cube", "grid"];
+const FRAMES = 60, COLS = 10, ROWS = 6, CELL = 96, SPAN = 4.0;
+const ZOOM = { star: 1.0, bolt: 1.0, cube: 1.45, grid: 1.0 };
+const PALE = 0.62, BRIGHT = 190, GLOW = 0.55;   // how white and how bright the rim must be to stop the search, and how much of the outer glow is kept
+const PALE_FOR = { bolt: 0.50 }, GROW = 2;   // the bolt has a bluer rim than the others
+const logEl = document.getElementById("log");
+function log(t) { logEl.textContent = t; document.title = t; }
+
+function seek(v, t) {
+  return new Promise(res => { const h = () => { v.removeEventListener("seeked", h); res(); }; v.addEventListener("seeked", h); v.currentTime = t; });
+}
+function load(src) {
+  return new Promise((res, rej) => {
+    const v = document.createElement("video");
+    v.muted = true; v.preload = "auto"; v.src = src;
+    v.addEventListener("loadeddata", () => res(v), { once: true });
+    v.addEventListener("error", () => rej(new Error("cannot load " + src)), { once: true });
+  });
+}
+
+async function convert(name) {
+  const v = await load(name + "-loop.mp4");
+  const W = v.videoWidth, H = v.videoHeight;
+  const src = document.createElement("canvas"); src.width = W; src.height = H;
+  const sx = src.getContext("2d", { willReadFrequently: true });
+  // a centred square crop: how much of the frame each object needs was judged by eye (the cube was drawn small)
+  const side = Math.min(W, H) / (ZOOM[name] || 1);
+  const left = (W - side) / 2, top = (H - side) / 2;
+
+  const sheet = document.createElement("canvas"); sheet.width = COLS * CELL; sheet.height = ROWS * CELL;
+  const sh = sheet.getContext("2d");
+  const WORK = CELL * 4;   // each frame is keyed at four times its final size, then scaled down, which smooths the cut edge
+  const work = document.createElement("canvas"); work.width = WORK; work.height = WORK;
+  const wc = work.getContext("2d", { willReadFrequently: true });
+  const cell = document.createElement("canvas"); cell.width = CELL; cell.height = CELL;
+  const cc = cell.getContext("2d", { willReadFrequently: true });
+  cc.imageSmoothingQuality = "high";
+  const N = WORK * WORK, outside = new Uint8Array(N), wall = new Uint8Array(N), thick = new Uint8Array(N), stack = new Int32Array(N);
+  for (let i = 0; i < FRAMES; i++) {
+    await seek(v, i * SPAN / FRAMES);
+    wc.globalCompositeOperation = "copy";
+    wc.drawImage(v, left, top, side, side, 0, 0, WORK, WORK);
+    const wimg = wc.getImageData(0, 0, WORK, WORK), d = wimg.data;
+    // The object has a pale, almost white rim; the glow around it is strongly coloured or dark. So everything that
+    // can be reached from the frame edge without crossing something pale is "outside": glow, to be kept only faintly.
+    // What the rim encloses (the coloured middle of the star, say) is never reached and stays solid.
+    const pale = PALE_FOR[name] || PALE;
+    const passable = q => { const p = q * 4, mx = Math.max(d[p], d[p + 1], d[p + 2]), mn = Math.min(d[p], d[p + 1], d[p + 2]); return mx < BRIGHT || mn < pale * mx; };
+    // the rim is thickened a little first, so a one-pixel break in it does not let the search inside
+    wall.fill(0);
+    for (let q = 0; q < N; q++) if (!passable(q)) wall[q] = 1;
+    for (let pass = 0; pass < GROW; pass++) {
+      thick.set(wall);
+      for (let q = 0; q < N; q++) { if (wall[q]) continue; const x = q % WORK; if ((x > 0 && wall[q - 1]) || (x < WORK - 1 && wall[q + 1]) || (q >= WORK && wall[q - WORK]) || (q < N - WORK && wall[q + WORK])) thick[q] = 1; }
+      wall.set(thick);
+    }
+    outside.fill(0);
+    let top2 = 0;
+    const push = q => { if (!outside[q] && !wall[q]) { outside[q] = 1; stack[top2++] = q; } };
+    for (let k = 0; k < WORK; k++) { push(k); push(N - WORK + k); push(k * WORK); push(k * WORK + WORK - 1); }
+    while (top2 > 0) {
+      const q = stack[--top2], x = q % WORK;
+      if (x > 0) push(q - 1); if (x < WORK - 1) push(q + 1); if (q >= WORK) push(q - WORK); if (q < N - WORK) push(q + WORK);
+    }
+    for (let y = 0; y < WORK; y++) for (let x = 0; x < WORK; x++) {
+      const q = y * WORK + x, p = q * 4;
+      const m = Math.max(d[p], d[p + 1], d[p + 2]) / 255;
+      let a;
+      if (outside[q]) { const k = Math.min(1, Math.max(0, (m - 0.30) / 0.60)); a = m * k * k * GLOW; }   // a thin, faint halo
+      else a = Math.min(1, 0.25 + m);                                                                        // the object itself: nearly solid
+      // fade out before the cell edge, so no square outline can show
+      const dx = (x + 0.5) / WORK * 2 - 1, dy = (y + 0.5) / WORK * 2 - 1, r = Math.sqrt(dx * dx + dy * dy);
+      const e = Math.min(1, Math.max(0, (1.0 - r) / 0.12));
+      a *= e * e * (3 - 2 * e);
+      if (a <= 0.004 || m <= 0) { d[p] = d[p + 1] = d[p + 2] = d[p + 3] = 0; continue; }
+      if (outside[q]) { d[p] = Math.min(255, d[p] / m); d[p + 1] = Math.min(255, d[p + 1] / m); d[p + 2] = Math.min(255, d[p + 2] / m); }
+      d[p + 3] = Math.round(a * 255);
+    }
+    wc.putImageData(wimg, 0, 0);
+    cc.globalCompositeOperation = "copy";
+    cc.drawImage(work, 0, 0, WORK, WORK, 0, 0, CELL, CELL);
+    const img = cc.getImageData(0, 0, CELL, CELL);
+    sh.putImageData(img, (i % COLS) * CELL, Math.floor(i / COLS) * CELL);
+    if (i % 10 === 0) log(name + " frame " + i);
+  }
+  document.body.appendChild(sheet);
+  const blob = await new Promise(res => sheet.toBlob(res, "image/png"));
+  const r = await fetch("/save?name=" + name, { method: "POST", body: blob });
+  return name + ": " + (await r.text()) + " crop " + Math.round(side) + " at " + Math.round(left) + "," + Math.round(top);
+}
+
+(async () => {
+  const done = [];
+  try { for (const n of ICONS) done.push(await convert(n)); log("DONE " + done.join(" | ")); window.result = done; }
+  catch (ex) { log("FAILED " + ex.message + " after " + done.join(" | ")); }
+})();
+</script>
+</body>
+</html>

@@ -32,6 +32,7 @@ namespace Slate
         public string Id = "";
         public string Name = "";
         public bool Collapsed;
+        public string Icon = "";         // the animated icon on its tile: "" = chosen from the name, "none", or star | bolt | cube | grid
     }
 
     public class Settings

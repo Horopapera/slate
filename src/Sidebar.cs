@@ -1693,10 +1693,11 @@ namespace Slate
         }
 
         // A folder's tile is a little mosaic of the first four things inside it.
-        static Grid FolderTile(List<AppEntry> members, bool open)
+        // ...unless the group has an animated icon, which then takes the tile (it plays while the pointer is on the group).
+        static Grid FolderTile(List<AppEntry> members, bool open, AnimatedIcon animated = null)
         {
             var mosaic = new System.Windows.Controls.Primitives.UniformGrid { Rows = 2, Columns = 2, Margin = new Thickness(5) };
-            foreach (var a in members.Take(4))
+            foreach (var a in animated != null ? Enumerable.Empty<AppEntry>() : members.Take(4))
             {
                 var icon = Shell.LoadIcon(a);
                 FrameworkElement cell;
@@ -1716,7 +1717,26 @@ namespace Slate
                 Background = new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)),
                 BorderBrush = open ? (Brush)Ui.Res("Accent") : Ui.Brush("LineStrong"), BorderThickness = new Thickness(open ? 1.5 : 1),
             });
+            if (animated != null)
+            {
+                // the same icon is carried from the old row into the new one, so a redraw never restarts its loop
+                var was = animated.Parent as Panel;
+                if (was != null) was.Children.Remove(animated);
+                g.Children.Add(animated);
+            }
             return g;
+        }
+
+        readonly Dictionary<string, AnimatedIcon> groupIcons = new Dictionary<string, AnimatedIcon>();
+
+        // The animated icon for a group, or null when it has none (or this build does not carry its picture).
+        AnimatedIcon GroupIcon(Group g)
+        {
+            var name = GroupIcons.For(g);
+            if (name == null || GroupIcons.Sheet(name) == null) { groupIcons.Remove(g.Id); return null; }
+            AnimatedIcon icon;
+            if (!groupIcons.TryGetValue(g.Id, out icon) || icon.IconName != name) groupIcons[g.Id] = icon = new AnimatedIcon(name, 44);
+            return icon;
         }
 
         UIElement FolderRow(Group g, List<AppEntry> members)
@@ -1726,7 +1746,8 @@ namespace Slate
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var groupTile = FolderTile(members, open);
+            var animated = GroupIcon(g);
+            var groupTile = FolderTile(members, open, animated);
             // the group's tile shows when something inside it is running (lit when it is the window you were last using)
             var runningInside = members.Where(m => runningByApp.ContainsKey(m.Id)).SelectMany(m => runningByApp[m.Id]).ToList();
             if (runningInside.Count > 0) groupTile.Children.Add(RunningMark(runningInside.Any(w => w.Hwnd == lastOther && !w.Minimized)));
@@ -1751,6 +1772,22 @@ namespace Slate
             var b = new Button { Style = Ui.Style("Row"), Content = grid, ToolTip = g.Name + " (" + members.Count + ")" };
             b.Click += (s, e) => ToggleFlyout(g.Id);
             WireFolder(b, g.Id, (Border)groupTile.Children[0]);
+            if (animated != null)
+            {
+                b.MouseEnter += (s, e) => animated.Play();
+                b.MouseLeave += (s, e) =>
+                {
+                    Button current;
+                    if (folderRows.TryGetValue(g.Id, out current) && current != b)
+                    {
+                        // Replaced by a redraw. Usually the pointer has not gone anywhere, but it may have left while
+                        // the rows were being rebuilt, and then the new row never hears about it: look once things settle.
+                        Dispatcher.BeginInvoke(new Action(() => { Button now; if (!folderRows.TryGetValue(g.Id, out now) || !now.IsMouseOver) animated.Rest(); }), DispatcherPriority.Background);
+                        return;
+                    }
+                    animated.Rest();
+                };
+            }
             if (g == groupDrag) b.Opacity = 0.55; // the one being carried
             // Press and drag a group up or down to change the order. A press that does not move is still a click.
             b.PreviewMouseLeftButtonDown += (s, e) => { groupPress = g; groupPressAt = e.GetPosition(list); };
@@ -1769,6 +1806,14 @@ namespace Slate
             var groupToggle = Ui.MenuItem(Glyph.Open, "Open group", () => { if (flyId == g.Id) CloseFlyout(); else OpenFlyout(g.Id, false); });
             menu.Items.Add(groupToggle);
             menu.Opened += (s, e) => groupToggle.Header = flyId == g.Id ? "Close group" : "Open group";
+            // which icon the group's tile shows: an animated one, or the little mosaic of the apps inside
+            var iconMenu = Ui.MenuItem(Glyph.Tag, "Icon", () => { });
+            var shown = GroupIcons.For(g);
+            Action<string, string, bool> iconChoice = (text, value, ticked) =>
+                iconMenu.Items.Add(Ui.MenuItem(ticked ? Glyph.Check : "", text, () => { g.Icon = value; Store.Commit(); }));
+            for (int i = 0; i < GroupIcons.Names.Length; i++) iconChoice(GroupIcons.Labels[i], GroupIcons.Names[i], shown == GroupIcons.Names[i]);
+            iconChoice("Apps inside", GroupIcons.None, shown == null);
+            menu.Items.Add(iconMenu);
             menu.Items.Add(Ui.MenuItem(Glyph.Sliders, "Rename or edit in Settings", () => SlateApp.ShowSettings("apps")));
             TrackMenu(menu);
             b.ContextMenu = menu;

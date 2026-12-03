@@ -29,7 +29,9 @@ $common = @('/nologo', '/noconfig', '/nostdlib+', '/target:winexe', '/platform:x
 
 function Build-Slate {
   $iconArg = @(); if (Test-Path $ico) { $iconArg = @("/win32icon:$ico") }
-  & $csc @common @iconArg "/out:$out" @(Refs ($base + $slateOnly)) (Get-ChildItem "$here\src\*.cs" | ForEach-Object { $_.FullName })
+  # the animated group icons: each assets\icons\<name>.png is a sheet of frames, built in as Slate.Icon.<name>
+  $icons = @(Get-ChildItem "$here\assets\icons\*.png" -ErrorAction SilentlyContinue | ForEach-Object { "/resource:$($_.FullName),Slate.Icon.$($_.BaseName)" })
+  & $csc @common @iconArg "/out:$out" @icons @(Refs ($base + $slateOnly)) (Get-ChildItem "$here\src\*.cs" | ForEach-Object { $_.FullName })
   if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 }
 

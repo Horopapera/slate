@@ -587,6 +587,20 @@ namespace Slate
                 Check(Directory.GetFiles(Path.Combine(data, "backups"), "state-before-empty-*.json").Length == 1, "an empty list never replaces a full one without a copy being kept");
                 Store.Load();
 
+                // animated group icons
+                Check(GroupIcons.Names.All(n => { var sh = GroupIcons.Sheet(n); return sh != null && sh.PixelWidth == GroupIcons.Cols * GroupIcons.Cell && sh.PixelHeight == GroupIcons.Rows * GroupIcons.Cell; }), "every animated icon is built in, at the size the player expects");
+                Check(GroupIcons.Sheet("nothing") == null && GroupIcons.Cols * GroupIcons.Rows == GroupIcons.Frames, "an unknown icon is simply absent, and the sheet holds exactly the frames");
+                Check(GroupIcons.FrameBox(0) == new Rect(0, 0, 0.1, 1.0 / 6) && GroupIcons.FrameBox(59).Right > 0.999 && GroupIcons.FrameBox(59).Bottom > 0.999 && GroupIcons.FrameBox(60) == GroupIcons.FrameBox(0) && GroupIcons.FrameBox(10).X == 0, "frames are found in reading order and wrap around");
+                Check(GroupIcons.For(new Group { Id = "g1", Name = "Favourites" }) == "star" && GroupIcons.For(new Group { Id = "g2", Name = "Productivity" }) == "bolt" && GroupIcons.For(new Group { Id = "g3", Name = "Misc" }) == "cube" && GroupIcons.For(new Group { Id = "g4", Name = "Games" }) == null, "a group's icon is guessed from its name");
+                Check(GroupIcons.For(new Group { Id = "g1", Name = "Favourites", Icon = "none" }) == null && GroupIcons.For(new Group { Id = "g4", Name = "Games", Icon = "Cube" }) == "cube" && GroupIcons.For(new Group { Id = "g4", Name = "Misc", Icon = null }) == "cube" && GroupIcons.For(new Group { Id = "g4", Name = "Games", Icon = "bogus" }) == null, "a chosen icon wins over the guess, and a bad choice is ignored");
+                {
+                    var keepIcon = Store.Current.Groups.First();
+                    keepIcon.Icon = "bolt";
+                    Store.Save(); Store.Load();
+                    Check(Store.Current.Groups.First().Icon == "bolt", "a group's chosen icon survives a save");
+                    Store.Current.Groups.First().Icon = ""; Store.Save();
+                }
+
                 // categories and collision names
                 Check(Organiser.CategoryOf("a.PDF", false) == "Documents" && Organiser.CategoryOf("a.png", false) == "Images" && Organiser.CategoryOf("x", true) == "Folders" && Organiser.CategoryOf("a.weird", false) == "Other", "categories");
                 Directory.CreateDirectory(Path.Combine(archive, "Documents"));
