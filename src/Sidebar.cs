@@ -340,15 +340,27 @@ namespace Slate
     <Setter Property=""Foreground"" Value=""{StaticResource Ink}""/>
     <Setter Property=""Template"">
       <Setter.Value>
+        <!-- Submenus (0.4: New group presets, Move to display) need the PART_Popup and an items host; without them
+             WPF shows a MenuItem with children as a dead row. -->
         <ControlTemplate TargetType=""MenuItem"">
-          <Border x:Name=""b"" CornerRadius=""10"" Height=""34"" MinWidth=""180"" Padding=""10,0"" Background=""Transparent"">
-            <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
-              <ContentPresenter ContentSource=""Icon"" Width=""26"" VerticalAlignment=""Center""/>
-              <ContentPresenter ContentSource=""Header"" VerticalAlignment=""Center"" RecognizesAccessKey=""False""/>
-            </StackPanel>
-          </Border>
+          <Grid>
+            <Border x:Name=""b"" CornerRadius=""10"" Height=""34"" MinWidth=""180"" Padding=""10,0"" Background=""Transparent"">
+              <DockPanel VerticalAlignment=""Center"">
+                <TextBlock x:Name=""chev"" DockPanel.Dock=""Right"" Text=""&#xE76C;"" FontFamily=""Segoe Fluent Icons, Segoe MDL2 Assets"" FontSize=""10"" Margin=""12,0,0,0"" VerticalAlignment=""Center"" Foreground=""{StaticResource Ink2}"" Visibility=""Collapsed""/>
+                <ContentPresenter ContentSource=""Icon"" Width=""26"" VerticalAlignment=""Center""/>
+                <ContentPresenter ContentSource=""Header"" VerticalAlignment=""Center"" RecognizesAccessKey=""False""/>
+              </DockPanel>
+            </Border>
+            <Popup x:Name=""PART_Popup"" Placement=""Right"" HorizontalOffset=""4"" AllowsTransparency=""True"" Focusable=""False"" PopupAnimation=""None""
+                   IsOpen=""{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"">
+              <Border CornerRadius=""16"" Background=""#FA181C28"" BorderBrush=""{StaticResource LineStrong}"" BorderThickness=""1"" Padding=""6"" Margin=""4"">
+                <StackPanel IsItemsHost=""True"" KeyboardNavigation.DirectionalNavigation=""Cycle""/>
+              </Border>
+            </Popup>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property=""IsHighlighted"" Value=""True""><Setter TargetName=""b"" Property=""Background"" Value=""{StaticResource FillHover}""/></Trigger>
+            <Trigger Property=""HasItems"" Value=""True""><Setter TargetName=""chev"" Property=""Visibility"" Value=""Visible""/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>
@@ -575,6 +587,10 @@ namespace Slate
             toast = (Border)root.FindName("Toast");
             toastText = (TextBlock)root.FindName("ToastText");
             clock = (TextBlock)root.FindName("Clock");
+            clock.Background = Brushes.Transparent; // so the whole line takes the click, not only the glyphs
+            clock.Cursor = Cursors.Hand;
+            clock.ToolTip = "Calendar and notifications";
+            clock.MouseLeftButtonUp += (s, e) => { e.Handled = true; Ext.Safely("clock click", () => Ext.ClockClick(clock)); };
             search = (TextBox)root.FindName("Search");
             list = (StackPanel)root.FindName("List");
             scroll = (ScrollViewer)root.FindName("Scroll");
@@ -603,6 +619,10 @@ namespace Slate
             searchTile.Click += (s, e) => { SetOpen(true); Activate(); search.Focus(); };
             search.TextChanged += (s, e) => { kb = -1; Render(); }; // a new search starts from its top hit
 
+            host.AllowDrop = true;
+            host.DragOver += DragOverPanel;
+            host.DragLeave += (s, e) => { EndDropLight(); PointerInside(false); }; // DragOver straight after stops the close again while still inside
+            host.Drop += DropOnPanel;
             host.MouseEnter += (s, e) => PointerInside(true);
             host.MouseLeave += (s, e) => PointerInside(false);
             // Opened from the edge strip: close again shortly unless the pointer actually comes onto the panel.
@@ -623,6 +643,7 @@ namespace Slate
                 flyHover.Stop();
                 Button row;
                 if (DateTime.UtcNow < noFlyHoverUntil) return; // the pointer was left there by a drag or a menu, not brought there
+                if (Store.Current.Settings.GroupOpen == "click") return; // groups open only when clicked
                 if (flyHoverId != null && !menuOpen && !dragging && groupDrag == null && groupPress == null && folderRows.TryGetValue(flyHoverId, out row) && row.IsMouseOver) { OpenFlyout(flyHoverId, false); flyByHover = flyId != null; }
             };
             flyLeave.Tick += (s, e) => { flyLeave.Stop(); if (!menuOpen && !host.IsMouseOver && !FlyHot) CloseFlyout(); };
@@ -665,6 +686,13 @@ namespace Slate
             lensReveal.Tick += (s, e) => { lensReveal.Stop(); lensHold = false; lastRegion = Rect.Empty; UpdateRegion(); };
             Closed += (s, e) => { if (fly != null) { fly.CloseForGood(); fly = null; } lensTimer.Stop(); if (lens != null) { lens.Destroy(); lens = null; } if (carrier != IntPtr.Zero) { GlassNative.DestroyWindow(carrier); carrier = IntPtr.Zero; sheet = null; blurOn = false; } };
             Store.Changed += OnState;
+            // A smart group's members changed (an app was launched, say). May come from any thread; redraw now if the
+            // list can be seen, otherwise when the panel next opens, as for open windows.
+            GroupMembers.Changed += () => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!Store.Current.Groups.Any(GroupMembers.IsSmart)) return;
+                if ((Widget && !unrolled && !isOpen) || (AutoHide && !isOpen)) listStale = true; else Render();
+            }));
 
             Place();
             ApplyWallpaper();
@@ -712,7 +740,7 @@ namespace Slate
             clockRow.Children.Add(timeTile);
             clockRow.Children.Add(statusDate);
             var clockBtn = new Button { Style = Ui.Style("Row"), Content = clockRow, ToolTip = "Calendar and notifications" };
-            clockBtn.Click += (s, e) => Keys.NotificationsAndCalendar();
+            clockBtn.Click += (s, e) => Ext.Safely("clock click", () => Ext.ClockClick(clockBtn)); // the calendar unit swaps in its own flyout
             statusBox.Children.Add(clockBtn);
 
             // row two: speaker (click to mute), volume slider, then network, battery and the tray
@@ -736,7 +764,30 @@ namespace Slate
             // the mouse wheel anywhere on this row turns the volume up and down
             row.MouseWheel += (s, e) => { int level; bool muted; if (Audio.Get(out level, out muted)) { Audio.SetLevel(level + (e.Delta > 0 ? 4 : -4)); soundSkip = 0; UpdateVolume(); } e.Handled = true; };
             statusBox.Children.Add(row);
+            // Empty until the media and tray units fill them; they sit inside the status area so they show and hide with it.
+            MediaSlot = new StackPanel();
+            TraySlot = new StackPanel();
+            statusBox.Children.Add(MediaSlot);
+            statusBox.Children.Add(TraySlot);
             statusBox.Children.Add(new Border { Height = 1, Margin = new Thickness(14, 4, 14, 6), Background = Ui.Brush("Line") });
+        }
+
+        /* ---- 0.4 surface for the feature files ---- */
+        public Panel MediaSlot { get; private set; }  // media controls (feature 9)
+        public Panel TraySlot { get; private set; }   // other apps' tray icons (feature 10)
+        public bool IsPanelOpen { get { return isOpen; } }
+        public event Action<bool> OpenChanged;        // after the panel spreads open (true) or folds back (false)
+        public bool StatusShown { get { return statusBox != null && statusBox.Visibility == Visibility.Visible; } }
+        public event Action<bool> StatusShownChanged; // the status rows (and so both slots) came into view or left it
+        // A menu a feature opens over the panel: while it is up the panel stays open, exactly as for Slate's own menus.
+        public void TrackContextMenu(ContextMenu menu) { TrackMenu(menu); }
+        // Opens the panel with one group popped out (used by the launcher and the group launch feature).
+        public void OpenGroup(string id)
+        {
+            if (string.IsNullOrEmpty(id) || !Store.Current.Groups.Any(g => g.Id == id)) return;
+            if (Widget && !unrolled) Unroll(true);
+            SetOpen(true);
+            Dispatcher.BeginInvoke(new Action(() => OpenFlyout(id, false)), DispatcherPriority.Loaded); // after the list has laid out its rows
         }
 
         void UpdateVolume()
@@ -765,6 +816,8 @@ namespace Slate
                 clock.Visibility = want == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; // the header clock would say the same thing twice
                 statusTick = 0;
                 ApplyMirror(statusBox);
+                var h = StatusShownChanged;
+                if (h != null) Ext.Safely("status shown handler", () => h(want == Visibility.Visible));
             }
             if (want != Visibility.Visible || !IsVisible) return;
             var now = DateTime.Now;
@@ -1052,7 +1105,7 @@ namespace Slate
 
         public void Place()
         {
-            var wa = SystemParameters.WorkArea;
+            var wa = Screens.WorkArea;
             if (Widget)
             {
                 if (dragging) return;
@@ -1334,9 +1387,10 @@ namespace Slate
             }
             else
             {
-                // The picture covers the whole primary monitor.
-                double x = Left + p.X, y = Top + p.Y;
-                double mw = SystemParameters.PrimaryScreenWidth, mh = SystemParameters.PrimaryScreenHeight;
+                // The picture covers the whole of the panel's display (critique 9: not always the primary one).
+                var mon = Screens.Bounds;
+                double x = Left + p.X - mon.Left, y = Top + p.Y - mon.Top;
+                double mw = mon.Width, mh = mon.Height;
                 r = new Rect(-x, -y, mw, mh);
                 if (r == lastAlign) return;
                 rimBrush.Viewport = new Rect(-x - mw * 0.02, -y - mh * 0.03, mw * 1.05, mh * 1.05);
@@ -1448,6 +1502,8 @@ namespace Slate
             ApplyMode(true);
             if (open) ReadBackdrop();
             ScheduleReads();
+            var h = OpenChanged;
+            if (h != null) Ext.Safely("panel open handler", () => h(open));
         }
 
         void ApplyMode(bool animate)
@@ -1552,7 +1608,7 @@ namespace Slate
                 if (lens != null) { lensHold = true; lensReveal.Stop(); lens.Hide(); }
                 mark.CaptureMouse();
             }
-            var wa = SystemParameters.WorkArea;
+            var wa = Screens.WorkArea;
             var st = Store.Current.Settings;
             st.WidgetX = Math.Max(wa.Left + 4, Math.Min(dragX + dx, wa.Right - Rail - 4));
             st.WidgetY = Math.Max(wa.Top + 4, Math.Min(dragY + dy, wa.Bottom - MinUnroll - 8));
@@ -1675,7 +1731,7 @@ namespace Slate
             // The "apps" group is the loose items. Every other group is a folder: one icon that opens to show its members.
             foreach (var g in Store.Current.Groups)
             {
-                var members = apps.Where(x => x.GroupId == g.Id).ToList();
+                var members = GroupMembers.For(g, apps); // a smart group's members are worked out, not stored
                 if (members.Count == 0) continue;
                 int firstAt = list.Children.Count;
                 if (g.Id == "apps")
@@ -1802,19 +1858,25 @@ namespace Slate
                 Render();
                 list.UpdateLayout();
             };
+            // The menu is built as it opens (critique 1): nothing is made for rows nobody right-clicks, and the
+            // members a feature sees are the ones in the group now, not at the last redraw.
             var menu = new ContextMenu();
-            var groupToggle = Ui.MenuItem(Glyph.Open, "Open group", () => { if (flyId == g.Id) CloseFlyout(); else OpenFlyout(g.Id, false); });
-            menu.Items.Add(groupToggle);
-            menu.Opened += (s, e) => groupToggle.Header = flyId == g.Id ? "Close group" : "Open group";
-            // which icon the group's tile shows: an animated one, or the little mosaic of the apps inside
-            var iconMenu = Ui.MenuItem(Glyph.Tag, "Icon", () => { });
-            var shown = GroupIcons.For(g);
-            Action<string, string, bool> iconChoice = (text, value, ticked) =>
-                iconMenu.Items.Add(Ui.MenuItem(ticked ? Glyph.Check : "", text, () => { g.Icon = value; Store.Commit(); }));
-            for (int i = 0; i < GroupIcons.Names.Length; i++) iconChoice(GroupIcons.Labels[i], GroupIcons.Names[i], shown == GroupIcons.Names[i]);
-            iconChoice("Apps inside", GroupIcons.None, shown == null);
-            menu.Items.Add(iconMenu);
-            menu.Items.Add(Ui.MenuItem(Glyph.Sliders, "Rename or edit in Settings", () => SlateApp.ShowSettings("apps")));
+            b.ContextMenuOpening += (s, e) =>
+            {
+                menu.Items.Clear();
+                menu.Items.Add(Ui.MenuItem(Glyph.Open, flyId == g.Id ? "Close group" : "Open group", () => { if (flyId == g.Id) CloseFlyout(); else OpenFlyout(g.Id, false); }));
+                // which icon the group's tile shows: an animated one, or the little mosaic of the apps inside
+                var iconMenu = new MenuItem { Header = "Icon", Icon = Ui.Icon(Glyph.Tag, 15, "Ink2") };
+                var shown = GroupIcons.For(g);
+                Action<string, string, bool> iconChoice = (text, value, ticked) =>
+                    iconMenu.Items.Add(Ui.MenuItem(ticked ? Glyph.Check : "", text, () => { g.Icon = value; Store.Commit(); }));
+                for (int i = 0; i < GroupIcons.Names.Length; i++) iconChoice(GroupIcons.Labels[i], GroupIcons.Names[i], shown == GroupIcons.Names[i]);
+                iconChoice("Apps inside", GroupIcons.None, shown == null);
+                menu.Items.Add(iconMenu);
+                var now = GroupMembers.For(g, Store.Current.Apps.Where(x => !x.Hidden).ToList());
+                foreach (var h in Ext.GroupMenu.ToList()) Ext.Safely("group menu handler", () => h(menu, g, now));
+                menu.Items.Add(Ui.MenuItem(Glyph.Sliders, "Rename or edit in Settings", () => SlateApp.ShowSettings("apps")));
+            };
             TrackMenu(menu);
             b.ContextMenu = menu;
             rows.Add(b); // reachable with the arrow keys; Enter opens or closes the group
@@ -1837,6 +1899,7 @@ namespace Slate
 
         void MoveTo(AppEntry app, Group target)
         {
+            if (target == null || GroupMembers.IsSmart(target)) return; // a smart group fills itself; nothing is put in one
             app.GroupId = target.Id;
             if (target.Id != "apps") target.Collapsed = false; // show where it went
             Store.Commit();
@@ -1861,29 +1924,35 @@ namespace Slate
             if (running) tile.Children.Add(RunningMark(wins.Any(w => w.Hwnd == lastOther && !w.Minimized)));
             b.ToolTip = running && wins.Count > 1 ? app.Name + " (" + wins.Count + " windows)" : app.Name;
             b.Click += (s, e) => { if (running) SwitchTo(wins); else Launch(app, tile); };
+            // Built as it opens (critique 1), from the windows the app has now rather than at the last redraw.
             var menu = new ContextMenu();
-            if (running)
+            b.ContextMenuOpening += (s, e) =>
             {
-                menu.Items.Add(Ui.MenuItem(Glyph.Open, "Switch to it", () => SwitchTo(wins)));
-                menu.Items.Add(Ui.MenuItem(Glyph.Add, "Open another window", () => Launch(app, tile)));
-                menu.Items.Add(Ui.MenuItem(Glyph.Close, wins.Count > 1 ? "Close its " + wins.Count + " windows" : "Close window", () => { foreach (var w in wins) OpenWindows.Close(w.Hwnd); windowsKey = ""; runningKey = ""; }, true));
-            }
-            else menu.Items.Add(Ui.MenuItem(Glyph.Open, "Open", () => Launch(app, tile)));
-            foreach (var g in Store.Current.Groups.Where(x => x.Id != app.GroupId))
-            {
-                var target = g;
-                menu.Items.Add(Ui.MenuItem(Glyph.Tag, target.Id == "apps" ? "Take out of group" : "Move to " + target.Name, () => MoveTo(app, target)));
-            }
-            menu.Items.Add(Ui.MenuItem(Glyph.Add, "New group with this", () =>
-            {
-                var fresh = new Group { Id = "g" + DateTime.UtcNow.Ticks.ToString("x"), Name = "New group" };
-                Store.Current.Groups.Insert(0, fresh);
-                MoveTo(app, fresh);
-                SlateApp.ShowSettings("apps"); // name it there
-            }));
-            menu.Items.Add(Ui.MenuItem(Glyph.EyeOff, "Hide from panel", () => { app.Hidden = true; Store.Commit(); ShowToast("Hidden. Bring it back in Settings.", false); }));
-            menu.Items.Add(Ui.MenuItem(Glyph.Sliders, "Edit in Settings", () => SlateApp.ShowSettings("apps")));
-            menu.Items.Add(Ui.MenuItem(Glyph.Delete, "Remove", () => Organiser.RemoveApp(app), true));
+                menu.Items.Clear();
+                List<OpenWindow> now;
+                runningByApp.TryGetValue(app.Id, out now);
+                if (now != null && now.Count == 0) now = null;
+                if (now != null)
+                {
+                    var those = now;
+                    menu.Items.Add(Ui.MenuItem(Glyph.Open, "Switch to it", () => SwitchTo(those)));
+                    menu.Items.Add(Ui.MenuItem(Glyph.Add, "Open another window", () => Launch(app, tile)));
+                    menu.Items.Add(Ui.MenuItem(Glyph.Close, those.Count > 1 ? "Close its " + those.Count + " windows" : "Close window", () => { foreach (var w in those) OpenWindows.Close(w.Hwnd); windowsKey = ""; runningKey = ""; }, true));
+                }
+                else menu.Items.Add(Ui.MenuItem(Glyph.Open, "Open", () => Launch(app, tile)));
+                foreach (var h in Ext.AppMenu.ToList()) Ext.Safely("app menu handler", () => h(menu, app, now)); // now is null when not running
+                foreach (var g in Store.Current.Groups.Where(x => x.Id != app.GroupId && !GroupMembers.IsSmart(x)))
+                {
+                    var target = g;
+                    menu.Items.Add(Ui.MenuItem(Glyph.Tag, target.Id == "apps" ? "Take out of group" : "Move to " + target.Name, () => MoveTo(app, target)));
+                }
+                var fresh = new MenuItem { Header = "New group with this", Icon = Ui.Icon(Glyph.Add, 15, "Ink2") };
+                foreach (var mi in GroupPresets.Items(true, (g, custom) => { MoveTo(app, g); if (custom) SlateApp.ShowSettings("apps"); /* name it there */ }, ordinaryOnly: true)) fresh.Items.Add(mi);
+                menu.Items.Add(fresh);
+                menu.Items.Add(Ui.MenuItem(Glyph.EyeOff, "Hide from panel", () => { app.Hidden = true; Store.Commit(); ShowToast("Hidden. Bring it back in Settings.", false); }));
+                menu.Items.Add(Ui.MenuItem(Glyph.Sliders, "Edit in Settings", () => SlateApp.ShowSettings("apps")));
+                menu.Items.Add(Ui.MenuItem(Glyph.Delete, "Remove", () => Organiser.RemoveApp(app), true));
+            };
             TrackMenu(menu);
             b.ContextMenu = menu;
         }
@@ -1901,9 +1970,14 @@ namespace Slate
                 if (!pinned) { closeTimer.Interval = TimeSpan.FromMilliseconds(350); closeTimer.Start(); }
             };
             var menu = new ContextMenu();
-            menu.Items.Add(Ui.MenuItem(Glyph.Open, "Bring to front", () => { OpenWindows.Activate(win.Hwnd); windowsKey = ""; }));
-            menu.Items.Add(Ui.MenuItem(Glyph.Chevron, "Minimise", () => { OpenWindows.Minimize(win.Hwnd); windowsKey = ""; }));
-            menu.Items.Add(Ui.MenuItem(Glyph.Close, "Close window", () => { OpenWindows.Close(win.Hwnd); windowsKey = ""; }, true));
+            b.ContextMenuOpening += (s, e) =>
+            {
+                menu.Items.Clear();
+                menu.Items.Add(Ui.MenuItem(Glyph.Open, "Bring to front", () => { OpenWindows.Activate(win.Hwnd); windowsKey = ""; }));
+                menu.Items.Add(Ui.MenuItem(Glyph.Chevron, "Minimise", () => { OpenWindows.Minimize(win.Hwnd); windowsKey = ""; }));
+                foreach (var h in Ext.WindowMenu.ToList()) Ext.Safely("window menu handler", () => h(menu, win)); // e.g. move to another display
+                menu.Items.Add(Ui.MenuItem(Glyph.Close, "Close window", () => { OpenWindows.Close(win.Hwnd); windowsKey = ""; }, true));
+            };
             TrackMenu(menu);
             b.ContextMenu = menu;
         }
@@ -1943,6 +2017,79 @@ namespace Slate
                 if (folderRows.TryGetValue(id, out current) && current != row) return; // this row was replaced by a redraw; the pointer has not gone anywhere
                 if (flyHoverId == id) { flyHoverId = null; flyHover.Stop(); }
             };
+        }
+
+        /* ---- dropping things on the panel (0.4) ----
+           Files, shortcuts and links dragged onto the panel join it: onto a group's row they go into that group,
+           anywhere else they become loose items. Links are the Drops unit's business; the stub takes files only. */
+        string dropLit; // the group row lit up under a drag
+
+        static bool CanTake(IDataObject data)
+        {
+            try { return Drops.CanAccept(data) || data.GetDataPresent(DataFormats.FileDrop); } catch { return false; }
+        }
+
+        // The group whose row is under the pointer, or "apps".
+        string DropTarget(DragEventArgs e)
+        {
+            foreach (var p in folderRows)
+            {
+                if (p.Key == OpenFolder || !p.Value.IsVisible) continue;
+                var at = e.GetPosition(p.Value);
+                if (at.X >= 0 && at.Y >= 0 && at.X < p.Value.ActualWidth && at.Y < p.Value.ActualHeight) return p.Key;
+            }
+            return "apps";
+        }
+
+        void DragOverPanel(object sender, DragEventArgs e)
+        {
+            e.Handled = true;
+            if (!CanTake(e.Data)) { e.Effects = DragDropEffects.None; return; }
+            e.Effects = DragDropEffects.Copy;
+            closeTimer.Stop();
+            if (!isOpen) SetOpen(true);
+            var id = DropTarget(e);
+            var g = Store.Current.Groups.FirstOrDefault(x => x.Id == id);
+            if (g != null && GroupMembers.IsSmart(g)) id = "apps"; // nothing can be put in a smart group
+            if (id == dropLit) return;
+            if (dropLit != null && dropLit != flyId) LightFolder(dropLit, false);
+            dropLit = id == "apps" ? null : id;
+            if (dropLit != null) LightFolder(dropLit, true);
+        }
+
+        void EndDropLight()
+        {
+            if (dropLit != null && dropLit != flyId) LightFolder(dropLit, false);
+            dropLit = null;
+        }
+
+        void DropOnPanel(object sender, DragEventArgs e)
+        {
+            e.Handled = true;
+            var id = DropTarget(e);
+            EndDropLight();
+            DropGroupAt(id, e.Data);
+        }
+
+        void DropGroupAt(string groupId, IDataObject data)
+        {
+            var g = Store.Current.Groups.FirstOrDefault(x => x.Id == groupId);
+            if (g == null || GroupMembers.IsSmart(g)) groupId = "apps"; // a smart group fills itself
+            int n = 0;
+            try
+            {
+                if (Drops.CanAccept(data)) n = Drops.Accept(data, groupId);
+                else
+                {
+                    var files = data.GetData(DataFormats.FileDrop) as string[];
+                    if (files == null || files.Length == 0) return;
+                    var items = files.Where(p => System.IO.File.Exists(p) || System.IO.Directory.Exists(p))
+                                     .Select(p => Tuple.Create(Shell.IsShortcut(p) ? "lnk" : "file", p, (string)null)).ToList();
+                    n = Organiser.AddApps(items, "manual", groupId);
+                }
+            }
+            catch (Exception ex) { Log.Write("drop on panel failed: " + ex.Message); }
+            ShowToast(n > 0 ? "Added " + n + (n == 1 ? " item" : " items") : "Already in your panel", false);
         }
 
         // The accent edge on a folder's own tile says which one is popped out.
@@ -2026,6 +2173,7 @@ namespace Slate
                     tile.Children.Add(RunningMark(w.Hwnd == lastOther && !w.Minimized));
                     var b = Cell(tile, w.Title);
                     WireWindow(b, w);
+                    foreach (var h in Ext.WindowCell.ToList()) { var hb = b; var hw = w; Ext.Safely("window cell handler", () => h(hb, hw)); } // e.g. live previews
                     cells.Add(b);
                 }
             }
@@ -2034,7 +2182,7 @@ namespace Slate
                 var g = Store.Current.Groups.FirstOrDefault(x => x.Id == id);
                 if (g == null || g.Id == "apps") return null;
                 name = g.Name;
-                foreach (var a in Store.Current.Apps.Where(x => !x.Hidden && x.GroupId == id))
+                foreach (var a in GroupMembers.For(g, Store.Current.Apps.Where(x => !x.Hidden).ToList()))
                 {
                     var tile = Ui.AppTile(Shell.LoadIcon(a), a.Name, 56, 44);
                     var b = Cell(tile, a.Name);
@@ -2060,6 +2208,10 @@ namespace Slate
             {
                 fly = new FlyoutWindow();
                 fly.PreviewMouseRightButtonDown += (s, e) => Activate();
+                // Dropped on a group's pop-out: it goes into that group (the Open folder's pop-out takes it as a loose item).
+                fly.AllowDrop = true;
+                fly.DragOver += (s, e) => { e.Effects = CanTake(e.Data) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; closeTimer.Stop(); flyLeave.Stop(); };
+                fly.Drop += (s, e) => { e.Handled = true; DropGroupAt(flyId == null || flyId == OpenFolder ? "apps" : flyId, e.Data); };
                 fly.MouseEnter += (s, e) => { closeTimer.Stop(); flyLeave.Stop(); };
                 fly.MouseLeave += (s, e) =>
                 {
@@ -2095,7 +2247,7 @@ namespace Slate
                 double hostLeft = hostAt.X / scale, rowTop = rowAt.Y / scale;
                 // Where the sidebar's edges will be once it has finished spreading open, not where they are mid-glide.
                 double left = PopsLeft ? hostLeft + host.ActualWidth - Open : hostLeft, right = left + Open;
-                var wa = SystemParameters.WorkArea;
+                var wa = Screens.WorkArea;
                 double w = flySize.Width, h = flySize.Height;
                 // The window carries a clear margin (FlyoutWindow.Edge) around the panel it draws.
                 double toRight = right + FlyGap - FlyoutWindow.Edge, toLeft = left - FlyGap + FlyoutWindow.Edge - w;

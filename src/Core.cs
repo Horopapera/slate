@@ -33,6 +33,20 @@ namespace Slate
         public string Name = "";
         public bool Collapsed;
         public string Icon = "";         // the animated icon on its tile: "" = chosen from the name, "none", or star | bolt | cube | grid
+        public string Kind = "";         // "" = ordinary | "recent" | "frequent": a smart group, whose members are worked out (GroupMembers), never stored
+        public bool RestoreLayout;       // "Open all" puts the windows back where Layout says
+        public List<WindowSpot> Layout;  // null = no positions remembered
+    }
+
+    // Where one window of a group's app sat: WINDOWPLACEMENT.rcNormalPosition in workspace pixels, its display and that display's DPI.
+    public class WindowSpot
+    {
+        public string AppId = "";
+        public int Index;                // the app's nth window, in the order they were found
+        public int ShowCmd;
+        public int Left, Top, Right, Bottom;
+        public string Monitor = "";
+        public int Dpi;
     }
 
     public class Settings
@@ -45,7 +59,9 @@ namespace Slate
         public bool HideDesktopIcons;
         public string ArchiveDir = "";
         public string Hotkey = "Ctrl+Alt+Space";
-        public string SwitcherHotkey = "Ctrl+Alt+Shift+Win+S"; // brings the window switcher up at the pointer. This is "Hyper + S" on a keyboard with a Hyper key (Windows keeps Hyper + Space, D, W and X for itself)
+        // Brings the window switcher up at the pointer. Alt+` on a fresh install (Ctrl+Alt+` where an input method uses Alt+`).
+        // Every file saved by 0.3 already holds this field (0.3's default was "Ctrl+Alt+Shift+Win+S"), so those users keep theirs.
+        public string SwitcherHotkey = global::Slate.Hotkey.SwitcherDefault;
         public string Accent = "#7CC4FF";
         public string GlassStyle = "frosted"; // clear | frosted | dark | custom (a preset name; the two numbers below are what is applied)
         public int GlassBlur = 100;      // 0 = clear, 100 = fully frosted
@@ -60,6 +76,16 @@ namespace Slate
         public bool FirstRunDone;
         public bool SeededFavourites;
         public List<string> RestoredPaths = new List<string>(); // items put back by Undo that auto-tidy must leave alone
+        public Dictionary<string, string> Hotkeys = new Dictionary<string, string>(); // shortcut action id -> keys. Missing = the action's default, "" = off. "panel" and "switcher" live in the two fields above
+        public bool AltTabReplace;          // a low-level hook takes Alt+Tab for Slate's switcher (off by default)
+        public string GroupOpen = "hover";  // hover | click: how a group's pop-out opens
+        public bool TrayIcons;              // experimental: other apps' tray icons drawn in the panel (off by default)
+        public bool CheckForUpdates = true; // once a day, nothing about the user or the PC is sent
+        public bool MediaControls = true;
+        public bool WindowPreviews = true;
+        public bool TrackUsage = true;      // remember launches for Recent and Frequent groups (kept on this PC only)
+        public string Monitor = "";         // the panel's display (device name such as \\.\DISPLAY2); "" = the main display
+        public int DataVersion;             // 0 = written by 0.3 or earlier; Normalise sets the current version
     }
 
     public class State
@@ -292,8 +318,14 @@ namespace Slate
             s.Settings.GlassBlur = Math.Max(0, Math.Min(100, s.Settings.GlassBlur));
             s.Settings.GlassTint = Math.Max(0, Math.Min(100, s.Settings.GlassTint));
             if (s.Settings.RestoredPaths == null) s.Settings.RestoredPaths = new List<string>();
-            foreach (var g in s.Groups) if (string.IsNullOrWhiteSpace(g.Name)) g.Name = "Group";
-            var ids = new HashSet<string>(s.Groups.Select(g => g.Id));
+            foreach (var g in s.Groups)
+            {
+                if (string.IsNullOrWhiteSpace(g.Name)) g.Name = "Group";
+                if (g.Kind != "recent" && g.Kind != "frequent") g.Kind = ""; // a kind this version does not know is an ordinary group
+                if (g.Id == "apps") g.Kind = "";
+            }
+            // Apps are never stored in a smart group: one that points at one goes back to the loose list.
+            var ids = new HashSet<string>(s.Groups.Where(g => !GroupMembers.IsSmart(g)).Select(g => g.Id));
             foreach (var a in s.Apps)
             {
                 if (a.GroupId == null || !ids.Contains(a.GroupId)) a.GroupId = "apps";
@@ -304,7 +336,23 @@ namespace Slate
             if (st.Mode != "autohide" && st.Mode != "widget") st.Mode = "rail";
             if (string.IsNullOrWhiteSpace(st.ArchiveDir)) st.ArchiveDir = Paths.DefaultArchive;
             if (st.Hotkey == null) st.Hotkey = "";
+            if (st.SwitcherHotkey == null) st.SwitcherHotkey = "";
             if (string.IsNullOrWhiteSpace(st.Accent)) st.Accent = "#7CC4FF";
+            if (st.GroupOpen != "click") st.GroupOpen = "hover";
+            if (st.Monitor == null) st.Monitor = "";
+            if (st.Hotkeys == null) st.Hotkeys = new Dictionary<string, string>();
+            foreach (var k in st.Hotkeys.Where(p => p.Key == null || p.Value == null || p.Key == "panel" || p.Key == "switcher").Select(p => p.Key).ToList()) st.Hotkeys.Remove(k);
+            // A new shortcut whose default is already one of this user's own Slate shortcuts (0.3 could fall back to
+            // Alt+Shift+Space for the panel) starts switched off, rather than showing as taken by another app.
+            foreach (var act in Hotkey.Actions)
+            {
+                if (act.Id == "panel" || act.Id == "switcher" || st.Hotkeys.ContainsKey(act.Id) || string.IsNullOrEmpty(act.Default)) continue;
+                var clash = Hotkey.ConflictWith(st, act.Id, act.Default);
+                if (clash == null) continue;
+                st.Hotkeys[act.Id] = "";
+                Log.Write("shortcut " + act.Id + " starts off: its default " + act.Default + " is already used for " + clash);
+            }
+            st.DataVersion = 1;
         }
 
         // Protected mode only: try the real file again. True when the list is back (the caller then refreshes everything).
@@ -473,21 +521,27 @@ namespace Slate
         }
 
         /* ---- launching ---- */
+        // Raised after every successful start, whatever started it (panel, launcher, group launch). Entries made up on
+        // the spot, such as a Start menu item from the launcher, have Id "".
+        public static event Action<AppEntry> Launched;
+
         public static void Launch(AppEntry app)
         {
             if (app.Kind == "aumid")
-            {
                 Process.Start(new ProcessStartInfo("explorer.exe", "shell:AppsFolder\\" + app.Target) { UseShellExecute = true });
-                return;
-            }
-            if (!File.Exists(app.Target) && !Directory.Exists(app.Target))
-                throw new FileNotFoundException("Slate could not find " + app.Name + ". It may have been moved or uninstalled.");
-            var psi = new ProcessStartInfo(app.Target) { UseShellExecute = true };
-            if (app.Kind == "file")
+            else
             {
-                try { psi.WorkingDirectory = Path.GetDirectoryName(app.Target); } catch { }
+                if (!File.Exists(app.Target) && !Directory.Exists(app.Target))
+                    throw new FileNotFoundException("Slate could not find " + app.Name + ". It may have been moved or uninstalled.");
+                var psi = new ProcessStartInfo(app.Target) { UseShellExecute = true };
+                if (app.Kind == "file")
+                {
+                    try { psi.WorkingDirectory = Path.GetDirectoryName(app.Target); } catch { }
+                }
+                Process.Start(psi);
             }
-            Process.Start(psi);
+            var h = Launched;
+            if (h != null) try { h(app); } catch (Exception ex) { Log.Write("after launch: " + ex.Message); }
         }
 
         /* ---- installed apps (everything the Start menu knows about) ---- */
@@ -1165,10 +1219,12 @@ namespace Slate
         }
 
         /* ---- manual adds ---- */
-        public static int AddApps(IEnumerable<Tuple<string, string, string>> items, string source) // kind, target, name
+        // groupId: the ordinary group new entries go into (null, unknown or a smart group: the loose Apps list).
+        public static int AddApps(IEnumerable<Tuple<string, string, string>> items, string source, string groupId = null) // kind, target, name
         {
             int added = 0;
             var known = ExistingSignatures();
+            var into = groupId != null && Store.Current.Groups.Any(g => g.Id == groupId && !GroupMembers.IsSmart(g)) ? groupId : "apps";
             foreach (var it in items)
             {
                 string kind = it.Item1, target = it.Item2, name = it.Item3;
@@ -1195,7 +1251,7 @@ namespace Slate
                     }
                     var app = new AppEntry
                     {
-                        Id = Guid.NewGuid().ToString("N"), Kind = kind, Target = target, Source = source,
+                        Id = Guid.NewGuid().ToString("N"), Kind = kind, Target = target, Source = source, GroupId = into,
                         Name = !string.IsNullOrWhiteSpace(name) ? name : Path.GetFileNameWithoutExtension(target),
                     };
                     Store.Current.Apps.Add(app);

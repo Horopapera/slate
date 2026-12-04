@@ -90,7 +90,7 @@ namespace Slate
         public Size Fill(string name, List<Button> cells, bool sameFolder)
         {
             // never taller than the screen it is on: a big cluster scrolls instead
-            scroll.MaxHeight = Math.Max(CellHeight, Math.Min(CellHeight * MaxRows, SystemParameters.WorkArea.Height - 8 - 2 * Edge - 56));
+            scroll.MaxHeight = Math.Max(CellHeight, Math.Min(CellHeight * MaxRows, Screens.WorkArea.Height - 8 - 2 * Edge - 56));
             title.Text = name;
             count.Text = cells.Count.ToString();
             Columns = ColumnsFor(cells.Count);

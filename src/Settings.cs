@@ -123,6 +123,7 @@ namespace Slate
             AddTab(tabHost, "apps", Glyph.Apps, "Apps");
             AddTab(tabHost, "tidy", Glyph.Broom, "Tidy desktop");
             AddTab(tabHost, "prefs", Glyph.Sliders, "Preferences");
+            AddTab(tabHost, "keys", Glyph.Keyboard, "Shortcuts");
             AddTab(tabHost, "about", Glyph.Info, "About");
 
             toastTimer.Tick += (s, e) => { toastTimer.Stop(); toast.Visibility = Visibility.Collapsed; };
@@ -187,13 +188,14 @@ namespace Slate
             {
                 case "tidy": page = TidyPage(); break;
                 case "prefs": page = PrefsPage(); break;
+                case "keys": page = KeysPage(); break;
                 case "about": page = AboutPage(); break;
                 default: page = AppsPage(); break;
             }
             main.Children.Add(page);
         }
 
-        void ShowToast(string message, bool error = false)
+        public void ShowToast(string message, bool error = false)
         {
             toastText.Text = message;
             toast.BorderBrush = Ui.Brush(error ? "Danger" : "LineStrong");
@@ -205,8 +207,8 @@ namespace Slate
 
         static string Plural(int n, string one) { return n + " " + one + (n == 1 ? "" : "s"); }
 
-        /* ---------- layout helpers ---------- */
-        static UIElement Head(string title, string sub, params UIElement[] actions)
+        /* ---------- layout helpers (public: feature files build their Settings rows with them) ---------- */
+        public static UIElement Head(string title, string sub, params UIElement[] actions)
         {
             var grid = new Grid { Margin = new Thickness(0, 0, 0, 14) };
             grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -222,12 +224,12 @@ namespace Slate
             return grid;
         }
 
-        static Border Card(UIElement child, double minHeight = 58)
+        public static Border Card(UIElement child, double minHeight = 58)
         {
             return new Border { CornerRadius = new CornerRadius(16), Background = Ui.Brush("Fill"), BorderBrush = Ui.Brush("Line"), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 6), MinHeight = minHeight, Child = child };
         }
 
-        static Border SetRow(string glyph, string title, string desc, UIElement control, out TextBlock descBlock, double minHeight = 58)
+        public static Border SetRow(string glyph, string title, string desc, UIElement control, out TextBlock descBlock, double minHeight = 58)
         {
             var grid = new Grid { Margin = new Thickness(8, 6, 14, 6) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -253,13 +255,13 @@ namespace Slate
             return Card(grid, minHeight);
         }
 
-        static Border SetRow(string glyph, string title, string desc, UIElement control, double minHeight = 58)
+        public static Border SetRow(string glyph, string title, string desc, UIElement control, double minHeight = 58)
         {
             TextBlock unused;
             return SetRow(glyph, title, desc, control, out unused, minHeight);
         }
 
-        static Button Pill(string style, string text, string glyph, Action onClick)
+        public static Button Pill(string style, string text, string glyph, Action onClick)
         {
             object content = text;
             if (glyph != null)
@@ -274,14 +276,15 @@ namespace Slate
             return b;
         }
 
-        CheckBox Switch(bool on, Action<bool> changed)
+        public static CheckBox Switch(bool on, Action<bool> changed)
         {
             var c = new CheckBox { Style = Ui.Style("Switch"), IsChecked = on };
             c.Click += (s, e) => changed(c.IsChecked == true);
             return c;
         }
 
-        void SaveSettings(Action<Settings> change)
+        // Applies a settings change with all its side effects; a refusal (a shortcut Windows will not give) shows as a toast.
+        public void SaveSettings(Action<Settings> change)
         {
             try { SlateApp.ChangeSettings(change); }
             catch (Exception ex) { ShowToast(ex.Message, true); }
@@ -301,15 +304,26 @@ namespace Slate
             more.Margin = new Thickness(3, 0, 0, 0);
             more.ToolTip = "More ways to add";
             var menu = new ContextMenu { PlacementTarget = more, Placement = PlacementMode.Bottom, HorizontalOffset = -150, VerticalOffset = 4 };
-            menu.Items.Add(Ui.MenuItem(Glyph.Page, "Browse for an app, document or shortcut", Browse));
-            menu.Items.Add(Ui.MenuItem(Glyph.Desktop, "Sweep in desktop shortcuts", () => ShowTab("tidy")));
-            menu.Items.Add(Ui.MenuItem(Glyph.Folder, "Add a folder from this PC", () =>
+            // Filled on each click, so feature files (Ext.AddMenu) and the group presets are always current.
+            more.Click += (s, e) =>
             {
-                using (var dlg = new System.Windows.Forms.FolderBrowserDialog { Description = "Choose a folder to keep in your panel" })
-                    if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK) AddPaths(new[] { dlg.SelectedPath });
-            }));
-            menu.Items.Add(Ui.MenuItem(Glyph.Tag, "New group", NewGroup));
-            more.Click += (s, e) => { menu.IsOpen = true; };
+                menu.Items.Clear();
+                menu.Items.Add(Ui.MenuItem(Glyph.Page, "Browse for an app, document or shortcut", Browse));
+                menu.Items.Add(Ui.MenuItem(Glyph.Desktop, "Sweep in desktop shortcuts", () => ShowTab("tidy")));
+                menu.Items.Add(Ui.MenuItem(Glyph.Folder, "Add a folder from this PC", () =>
+                {
+                    using (var dlg = new System.Windows.Forms.FolderBrowserDialog { Description = "Choose a folder to keep in your panel" })
+                        if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK) AddPaths(new[] { dlg.SelectedPath });
+                }));
+                foreach (var f in Ext.AddMenu.ToList())
+                {
+                    MenuItem mi = null;
+                    Ext.Safely("add menu", () => mi = f(this));
+                    if (mi != null) menu.Items.Add(mi);
+                }
+                menu.Items.Add(GroupSubmenu());
+                menu.IsOpen = true;
+            };
 
             var page = new Grid();
             page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -342,8 +356,15 @@ namespace Slate
                 chipGrip.MouseLeftButtonDown += (s, e) => StartChipDrag(chip, chips, e);
                 chips.Children.Add(chip);
             }
-            var newGroup = Pill("PillQuiet", "Group", Glyph.Add, NewGroup);
+            var newGroup = Pill("PillQuiet", "Group", Glyph.Add, () => { });
             newGroup.Height = 30;
+            var groupMenu = new ContextMenu { PlacementTarget = newGroup, Placement = PlacementMode.Bottom, VerticalOffset = 4 };
+            newGroup.Click += (s, e) =>
+            {
+                groupMenu.Items.Clear();
+                foreach (var mi in GroupPresets.Items(false, (g, custom) => { if (current != "apps") ShowTab("apps"); })) groupMenu.Items.Add(mi);
+                groupMenu.IsOpen = true;
+            };
             chips.Children.Add(newGroup);
             Grid.SetRow(chips, 1);
             page.Children.Add(chips);
@@ -408,6 +429,7 @@ namespace Slate
                 var menu = new ContextMenu { PlacementTarget = gb, Placement = PlacementMode.Bottom, VerticalOffset = 2 };
                 foreach (var x in groups)
                 {
+                    if (GroupMembers.IsSmart(x)) continue; // smart groups fill themselves; nothing can be put in one
                     var target = x;
                     menu.Items.Add(Ui.MenuItem(target.Id == app.GroupId ? Glyph.Check : "", target.Name, () => { app.GroupId = target.Id; Store.Commit(); }));
                 }
@@ -526,11 +548,12 @@ namespace Slate
             panel.CaptureMouse();
         }
 
-        void NewGroup()
+        // "New group" with the presets (feature B) as a submenu; the stub offers only "Custom name".
+        MenuItem GroupSubmenu()
         {
-            Store.Current.Groups.Add(new Group { Id = "g" + DateTime.UtcNow.Ticks.ToString("x"), Name = "New group" });
-            Store.Commit();
-            if (current != "apps") ShowTab("apps");
+            var sub = new MenuItem { Header = "New group", Icon = Ui.Icon(Glyph.Tag, 15, "Ink2") };
+            foreach (var mi in GroupPresets.Items(false, (g, custom) => { if (current != "apps") ShowTab("apps"); })) sub.Items.Add(mi);
+            return sub;
         }
 
         void Browse()
@@ -554,6 +577,14 @@ namespace Slate
 
         void OnDrop(object sender, DragEventArgs e)
         {
+            // Drops (feature) understands links and shortcuts from browsers; the stub accepts nothing, so files go the 0.3 way.
+            if (Drops.CanAccept(e.Data))
+            {
+                int n = Drops.Accept(e.Data, "apps");
+                ShowToast(n > 0 ? "Added " + Plural(n, "item") + "." : "Already in your panel.");
+                if (current != "apps") ShowTab("apps");
+                return;
+            }
             var files = e.Data.GetData(DataFormats.FileDrop) as string[];
             if (files != null && files.Length > 0) AddPaths(files);
         }
@@ -851,7 +882,7 @@ namespace Slate
         }
 
         /* ---------- Preferences ---------- */
-        UIElement Segmented(string groupName, string value, string[] values, string[] labels, Action<string> changed)
+        public static UIElement Segmented(string groupName, string value, string[] values, string[] labels, Action<string> changed)
         {
             var sp = new StackPanel { Orientation = Orientation.Horizontal };
             for (int i = 0; i < values.Length; i++)
@@ -869,8 +900,9 @@ namespace Slate
             var s = Store.Current.Settings;
             var page = new StackPanel();
             page.Children.Add(Head("Preferences", "How the panel sits on your screen."));
-            page.Children.Add(SetRow(null, "Screen edge", "Which side of your main display the panel lives on.",
+            page.Children.Add(SetRow(null, "Screen edge", "Which side of the panel's display it lives on.",
                 Segmented("side", s.Side, new[] { "left", "right" }, new[] { "Left", "Right" }, v => SaveSettings(x => x.Side = v))));
+            foreach (var row in Ext.BuildRows(this, "prefs", int.MinValue, 100)) page.Children.Add(row); // e.g. which display (feature 14)
             page.Children.Add(SetRow(null, "At rest", "A slim rail of icons, hidden until the pointer touches the edge, or a small floating icon you can drag anywhere that the rail unrolls from.",
                 Segmented("mode", s.Mode, new[] { "rail", "autohide", "widget" }, new[] { "Slim rail", "Hidden", "Widget" }, v => SaveSettings(x => x.Mode = v))));
             var glassSeg = Segmented("glass", s.GlassStyle, new[] { "clear", "frosted", "dark" }, new[] { "Clear", "Frosted", "Dark" }, v => SaveSettings(x =>
@@ -903,33 +935,8 @@ namespace Slate
             page.Children.Add(SetRow(null, "Hide the Windows taskbar", "Slate stands in for it: Start, the clock, volume, network and battery move into the panel, with a button that brings the system tray up when you need it. The taskbar comes back whenever Slate is closed.", Switch(s.HideTaskbar, v => SaveSettings(x => x.HideTaskbar = v))));
             page.Children.Add(SetRow(null, "Clock, volume and network in the panel", "They always show while the taskbar is hidden. Turn this on to have them in the panel all the time.", Switch(s.ShowStatusAlways, v => SaveSettings(x => x.ShowStatusAlways = v))));
             page.Children.Add(SetRow(null, "Start with Windows", "Slate is ready as soon as you sign in.", Switch(s.Autostart, v => SaveSettings(x => x.Autostart = v))));
-
-            var key = Pill("Pill", string.IsNullOrEmpty(s.Hotkey) ? "Not set" : s.Hotkey, null, () => { });
-            key.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-            key.FontSize = 12.5;
-            key.MinWidth = 160;
-            key.Click += (sender, e) =>
-            {
-                capturingHotkey = true;
-                key.Content = "Press keys...";
-                key.BorderBrush = (Brush)Ui.Res("Accent");
-                key.Focus();
-            };
-            key.PreviewKeyDown += (sender, e) =>
-            {
-                if (!capturingHotkey) return;
-                e.Handled = true;
-                var k = e.Key == Key.System ? e.SystemKey : e.Key;
-                if (k == Key.Escape) { capturingHotkey = false; Refresh(); return; }
-                if (k == Key.LeftCtrl || k == Key.RightCtrl || k == Key.LeftAlt || k == Key.RightAlt || k == Key.LeftShift || k == Key.RightShift || k == Key.LWin || k == Key.RWin) return;
-                var combo = Hotkey.Describe(Keyboard.Modifiers, k);
-                if (combo == null) { key.Content = "Add Ctrl, Alt or Shift"; return; }
-                capturingHotkey = false;
-                SaveSettings(x => x.Hotkey = combo);
-            };
-            key.LostKeyboardFocus += (sender, e) => { if (capturingHotkey) { capturingHotkey = false; Refresh(); } };
-            page.Children.Add(SetRow(null, "Window switcher", "A list of every open window, right at your pointer on whichever screen you are on. Hold the shortcut and tap its last key to step through, then let go to switch, like Alt+Tab. A quick tap leaves the list open to type or click.", KeyButton(s.SwitcherHotkey, combo => SaveSettings(x => x.SwitcherHotkey = combo))));
-            page.Children.Add(SetRow(null, "Open from the keyboard", "Opens the panel with search ready. Press the button, then your shortcut.", key));
+            page.Children.Add(SetRow(null, "Open groups", "Whether a group in the panel opens as the pointer rests on it, or only when you click it.",
+                Segmented("groupopen", s.GroupOpen, new[] { "hover", "click" }, new[] { "On hover", "On click" }, v => SaveSettings(x => x.GroupOpen = v))));
 
             var swatches = new StackPanel { Orientation = Orientation.Horizontal };
             foreach (var hex in new[] { "#7CC4FF", "#8FE3B0", "#FFC66B", "#FF8FA3", "#C7A6FF", "#F4F6FB" })
@@ -941,20 +948,76 @@ namespace Slate
                 swatches.Children.Add(dot);
             }
             page.Children.Add(SetRow(null, "Accent", "The glow and highlights.", swatches));
+            foreach (var row in Ext.BuildRows(this, "prefs", 100)) page.Children.Add(row);
             return new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = page, Focusable = false, Padding = new Thickness(0, 0, 8, 0) };
         }
 
-        // A button that shows a shortcut and, when clicked, waits for the next key press to replace it.
-        Button KeyButton(string current, Action<string> save)
+        /* ---------- Shortcuts ---------- */
+        UIElement KeysPage()
         {
-            var key = Pill("Pill", string.IsNullOrEmpty(current) ? "Not set" : current, null, () => { });
+            var s = Store.Current.Settings;
+            var page = new StackPanel();
+            page.Children.Add(Head("Shortcuts", "Keys that work from anywhere. Click a shortcut, then press the new keys."));
+            foreach (var a in Hotkey.Actions)
+            {
+                var action = a;
+                var desc = new StackPanel();
+                desc.Children.Add(new TextBlock { Text = a.Description, Foreground = Ui.Brush("Ink2"), FontSize = 12.5, TextWrapping = TextWrapping.Wrap });
+                var state = Hotkey.State(a.Id);
+                desc.Children.Add(new TextBlock
+                {
+                    Text = state == HotkeyState.Off ? "Off" : state == HotkeyState.Active ? "Active" : "Not available: another app or Windows has it",
+                    Foreground = Ui.Brush(state == HotkeyState.Unavailable ? "Danger" : "Ink3"), FontSize = 12, Margin = new Thickness(0, 3, 0, 0),
+                });
+                var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                controls.Children.Add(KeyButton(a.Id));
+                var reset = Pill("PillQuiet", "Reset", null, () => SaveSettings(x => Hotkey.SetBinding(x, action.Id, action.Default)));
+                reset.Margin = new Thickness(6, 0, 0, 0); reset.ToolTip = string.IsNullOrEmpty(a.Default) ? "Back to no shortcut" : "Back to " + Hotkey.Display(a.Default);
+                var off = Pill("PillQuiet", "Off", null, () => SaveSettings(x => Hotkey.SetBinding(x, action.Id, "")));
+                off.Margin = new Thickness(6, 0, 0, 0);
+                controls.Children.Add(reset);
+                controls.Children.Add(off);
+                page.Children.Add(KeyRow(a.Label, desc, controls));
+            }
+            // The hook itself belongs to the keyboard-launch unit; this page only reports whether it took (critique 11).
+            var altDesc = new StackPanel();
+            altDesc.Children.Add(new TextBlock { Text = "Alt+Tab opens Slate's switcher instead of Windows'. It does not work while an app running as administrator is in front, or on the sign-in and lock screens.", Foreground = Ui.Brush("Ink2"), FontSize = 12.5, TextWrapping = TextWrapping.Wrap });
+            if (s.AltTabReplace && !KeyboardHook.Active)
+                altDesc.Children.Add(new TextBlock { Text = "Windows would not let Slate take Alt+Tab, so it could not be turned on.", Foreground = Ui.Brush("Danger"), FontSize = 12, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap });
+            page.Children.Add(KeyRow("Replace Alt+Tab", altDesc, Switch(s.AltTabReplace, v => SaveSettings(x => x.AltTabReplace = v))));
+            foreach (var row in Ext.BuildRows(this, "keys")) page.Children.Add(row);
+            return new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = page, Focusable = false, Padding = new Thickness(0, 0, 8, 0) };
+        }
+
+        // A settings row whose description is any element (here: text plus a status line), laid out like SetRow.
+        static Border KeyRow(string title, UIElement desc, UIElement control)
+        {
+            var grid = new Grid { Margin = new Thickness(16, 10, 14, 10) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+            text.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold });
+            text.Children.Add(desc);
+            grid.Children.Add(text);
+            if (control != null) { Grid.SetColumn(control, 1); grid.Children.Add(control); }
+            return Card(grid);
+        }
+
+        // A button that shows one action's shortcut and, when clicked, waits for the next key press to replace it.
+        // A pick is checked before it is saved: keys Windows keeps, keys another Slate action has, and (asked twice)
+        // keys most apps use for themselves.
+        Button KeyButton(string actionId)
+        {
+            var binding = Hotkey.Binding(Store.Current.Settings, actionId);
+            var key = Pill("Pill", string.IsNullOrEmpty(binding) ? "Not set" : Hotkey.Display(binding), null, () => { });
             key.FontFamily = new FontFamily("Cascadia Mono, Consolas");
             key.FontSize = 12.5;
             key.MinWidth = 160;
             bool listening = false;
+            string warned = null; // a common app shortcut pressed once; pressing it again saves it
             key.Click += (sender, e) =>
             {
-                listening = true; capturingHotkey = true;
+                listening = true; capturingHotkey = true; warned = null;
                 key.Content = "Press keys...";
                 key.BorderBrush = (Brush)Ui.Res("Accent");
                 key.Focus();
@@ -968,8 +1031,22 @@ namespace Slate
                 if (k == Key.LeftCtrl || k == Key.RightCtrl || k == Key.LeftAlt || k == Key.RightAlt || k == Key.LeftShift || k == Key.RightShift || k == Key.LWin || k == Key.RWin) return;
                 var combo = Hotkey.Describe(Keyboard.Modifiers, k);
                 if (combo == null) { key.Content = "Add Ctrl, Alt or Shift"; return; }
+                if (Hotkey.ReservedByWindows(combo))
+                {
+                    key.Content = "Windows keeps that one";
+                    if (combo == "Alt+Tab") ShowToast("Windows keeps Alt+Tab. Turn on Replace Alt+Tab below to have it open Slate's switcher.");
+                    return;
+                }
+                var clash = Hotkey.ConflictWith(Store.Current.Settings, actionId, combo);
+                if (clash != null) { var other = Hotkey.Find(clash); key.Content = "Already used for " + (other != null ? other.Label : clash); return; }
+                if (Hotkey.CommonAppShortcut(combo) && warned != combo)
+                {
+                    warned = combo;
+                    key.Content = "Most apps use that. Press again to keep it";
+                    return;
+                }
                 listening = false; capturingHotkey = false;
-                save(combo);
+                SaveSettings(x => Hotkey.SetBinding(x, actionId, combo));
             };
             key.LostKeyboardFocus += (sender, e) => { if (listening) { listening = false; capturingHotkey = false; Refresh(); } };
             return key;
@@ -979,10 +1056,11 @@ namespace Slate
         UIElement AboutPage()
         {
             var page = new StackPanel();
-            page.Children.Add(Head("About", "Slate 0.1, stage one: a clear desktop and a glass panel for your apps."));
+            page.Children.Add(Head("About", "Slate " + typeof(SettingsWindow).Assembly.GetName().Version.ToString(3)));
             page.Children.Add(SetRow(Glyph.Shield, "Your files stay yours", "Slate only moves things. It never deletes or overwrites, and it keeps a log of every move so a tidy can be reversed.", null));
             page.Children.Add(SetRow(Glyph.Folder, "Where Slate keeps its data", Paths.DataDir, Pill("Pill", "Open folder", null, () => { try { System.Diagnostics.Process.Start(Paths.DataDir); } catch { } })));
             page.Children.Add(SetRow(Glyph.Search, "Tips", "Hover the rail to spread it open and click an app to launch it. To search, press your keyboard shortcut or click the search icon, type, then press Enter. Right-click an app for more. Click the Slate mark to pin the panel open.", null));
+            foreach (var row in Ext.BuildRows(this, "about")) page.Children.Add(row);
             return page;
         }
 

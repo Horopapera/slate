@@ -231,7 +231,7 @@ namespace Slate
             finally { if (store != null) Marshal.ReleaseComObject(store); }
         }
 
-        static string OfShortcut(string path)
+        public static string OfShortcut(string path)
         {
             IPropertyStore store = null;
             try

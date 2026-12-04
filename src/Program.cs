@@ -19,106 +19,30 @@ using System.Windows.Threading;
 
 namespace Slate
 {
-    public static class Hotkey
-    {
-        [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint vk);
-        [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
-        const int Id = 0x51A7;
-        static IntPtr hwnd;
-        static bool registered;
-        public static Action Pressed;
-
-        // "Ctrl+Alt+Space" from a key press; null when the combination is not usable as a global shortcut.
-        public static string Describe(ModifierKeys mods, Key key)
-        {
-            bool fn = key >= Key.F1 && key <= Key.F24;
-            bool ok = fn || key == Key.Space || (key >= Key.A && key <= Key.Z) || (key >= Key.D0 && key <= Key.D9);
-            if (!ok) return null;
-            if (mods == ModifierKeys.None && !fn) return null;
-            if (mods == ModifierKeys.Shift && !fn) return null;
-            var parts = new List<string>();
-            if ((mods & ModifierKeys.Control) != 0) parts.Add("Ctrl");
-            if ((mods & ModifierKeys.Alt) != 0) parts.Add("Alt");
-            if ((mods & ModifierKeys.Shift) != 0) parts.Add("Shift");
-            if ((mods & ModifierKeys.Windows) != 0) parts.Add("Win");
-            parts.Add(key >= Key.D0 && key <= Key.D9 ? ((int)(key - Key.D0)).ToString() : key.ToString());
-            return string.Join("+", parts);
-        }
-
-        static bool Parse(string text, out uint mods, out uint vk)
-        {
-            mods = 0; vk = 0;
-            if (string.IsNullOrWhiteSpace(text)) return false;
-            foreach (var raw in text.Split('+'))
-            {
-                var p = raw.Trim();
-                if (p.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)) mods |= 0x2;
-                else if (p.Equals("Alt", StringComparison.OrdinalIgnoreCase)) mods |= 0x1;
-                else if (p.Equals("Shift", StringComparison.OrdinalIgnoreCase)) mods |= 0x4;
-                else if (p.Equals("Win", StringComparison.OrdinalIgnoreCase)) mods |= 0x8;
-                else
-                {
-                    Key key;
-                    if (p.Length == 1 && char.IsDigit(p[0])) key = Key.D0 + (p[0] - '0');
-                    else if (!Enum.TryParse(p, true, out key)) return false;
-                    vk = (uint)KeyInterop.VirtualKeyFromKey(key);
-                }
-            }
-            return vk != 0;
-        }
-
-        public static void Attach(Window w)
-        {
-            hwnd = new WindowInteropHelper(w).EnsureHandle();
-            HwndSource.FromHwnd(hwnd).AddHook(Hook);
-        }
-
-        static IntPtr Hook(IntPtr h, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-        {
-            if (msg == 0x0312 && wParam.ToInt32() == Id) { handled = true; var p = Pressed; if (p != null) p(); }
-            if (msg == 0x0312 && wParam.ToInt32() == SwitcherId) { handled = true; var p = SwitcherPressed; if (p != null) p(); }
-            return IntPtr.Zero;
-        }
-
-        // Returns false when Windows refused the shortcut (usually because another app owns it).
-        public static bool Register(string text)
-        {
-            if (hwnd == IntPtr.Zero) return false;
-            if (registered) { UnregisterHotKey(hwnd, Id); registered = false; }
-            uint mods, vk;
-            if (!Parse(text, out mods, out vk)) return string.IsNullOrWhiteSpace(text);
-            registered = RegisterHotKey(hwnd, Id, mods | 0x4000, vk); // MOD_NOREPEAT
-            return registered;
-        }
-
-        public static void Release()
-        {
-            if (registered && hwnd != IntPtr.Zero) { UnregisterHotKey(hwnd, Id); registered = false; }
-            if (switcherRegistered && hwnd != IntPtr.Zero) { UnregisterHotKey(hwnd, SwitcherId); switcherRegistered = false; }
-        }
-
-        // The second shortcut: the window switcher. Repeats are allowed, so holding or tapping the key steps down its list.
-        const int SwitcherId = 0x51A8;
-        static bool switcherRegistered;
-        public static Action SwitcherPressed;
-        public static bool RegisterSwitcher(string text)
-        {
-            if (hwnd == IntPtr.Zero) return false;
-            if (switcherRegistered) { UnregisterHotKey(hwnd, SwitcherId); switcherRegistered = false; }
-            uint mods, vk;
-            if (!Parse(text, out mods, out vk)) return string.IsNullOrWhiteSpace(text);
-            switcherRegistered = RegisterHotKey(hwnd, SwitcherId, mods, vk);
-            return switcherRegistered;
-        }
-    }
-
     public static class SlateApp
     {
         static SidebarWindow sidebar;
         static SettingsWindow settings;
         static SwitcherWindow switcher;
         static System.Windows.Forms.NotifyIcon tray;
+        static System.Windows.Forms.ContextMenuStrip trayMenu;
         static readonly List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
+
+        // For the feature files: the panel (null before it is built, and in --selftest) and the switcher (null until first used).
+        public static SidebarWindow Sidebar { get { return sidebar; } }
+        public static SwitcherWindow Switcher { get { return switcher; } }
+
+        // Brings the window switcher up. heldShortcut names the keys being held, so letting go of them switches.
+        public static void SummonSwitcher(string heldShortcut)
+        {
+            try
+            {
+                if (switcher == null) switcher = new SwitcherWindow();
+                switcher.Shortcut = heldShortcut ?? "";
+                switcher.Summon();
+            }
+            catch (Exception ex) { Log.Write("switcher failed to open: " + ex); }
+        }
         static DispatcherTimer tidyTimer;
         static int tidyRetries;
         static DispatcherTimer glassSave;
@@ -156,7 +80,12 @@ namespace Slate
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.DispatcherUnhandledException += (s, e) => { Log.Write("unhandled: " + e.Exception); e.Handled = true; };
             // If Slate ever dies from a fault outside the window code, it still hands the taskbar back first.
-            AppDomain.CurrentDomain.UnhandledException += (s, e) => { try { if (TaskbarControl.Hidden) TaskbarControl.Restore(); } catch { } };
+            // The tray host (when on) answers to the taskbar's window class, so it goes first: otherwise Windows would send the restore to it.
+            AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+            {
+                try { TrayHost.Shutdown(); } catch { }
+                try { if (TaskbarControl.Hidden) TaskbarControl.Restore(); } catch { }
+            };
             try
             {
                 // Software rendering keeps Slate small: creating a graphics-card device costs about 150 MB for a panel this size.
@@ -179,33 +108,34 @@ namespace Slate
                 memTimer.Tick += (s, e) => { memTimer.Stop(); Mem("after 6s"); Trim(); };
                 memTimer.Start();
                 Hotkey.Attach(sidebar);
-                Func<bool> choosingShortcut = () => settings != null && settings.IsVisible && settings.CapturingHotkey;
-                Hotkey.Pressed = () => { if (!choosingShortcut()) sidebar.ToggleFromHotkey(); };
-                Hotkey.SwitcherPressed = () =>
+                Hotkey.Suspended = () => settings != null && settings.IsVisible && settings.CapturingHotkey; // a shortcut being chosen does nothing
+                Hotkey.SetHandler("panel", () => sidebar.ToggleFromHotkey());
+                Hotkey.SetHandler("switcher", () => SummonSwitcher(Hotkey.Binding(Store.Current.Settings, "switcher")));
+                Hotkey.SetHandler("launcher", () => Launcher.Summon());
+                // With the tray host on, the tray lives in the panel, so the shortcut opens that. The Peek button in the panel always shows Explorer's tray.
+                Hotkey.SetHandler("tray", () => { if (TrayHost.Active) { if (!sidebar.IsPanelOpen) sidebar.ToggleFromHotkey(); } else TaskbarControl.Peek(); });
+                var refused = Hotkey.RegisterAll();
+                if (refused.Contains("panel"))
                 {
-                    try
+                    // The saved shortcut belongs to another app on this PC: fall back to the first free one that is not another Slate shortcut.
+                    var st0 = Store.Current.Settings;
+                    var was = st0.Hotkey;
+                    string free = null;
+                    foreach (var c in new[] { "Ctrl+Alt+Space", "Ctrl+Shift+Space", "Ctrl+Alt+P" })
                     {
-                        if (choosingShortcut()) return;
-                        if (switcher == null) switcher = new SwitcherWindow();
-                        switcher.Shortcut = Store.Current.Settings.SwitcherHotkey;
-                        switcher.Summon();
+                        if (c == was || Hotkey.ConflictWith(st0, "panel", c) != null) continue;
+                        Hotkey.SetBinding(st0, "panel", c);
+                        if (Hotkey.Register("panel")) { free = c; break; }
                     }
-                    catch (Exception ex) { Log.Write("switcher failed to open: " + ex); }
-                };
-                if (!Hotkey.Register(Store.Current.Settings.Hotkey))
-                {
-                    // The saved shortcut belongs to another app on this PC: fall back to the first free one.
-                    var free = new[] { "Ctrl+Alt+Space", "Alt+Shift+Space", "Ctrl+Shift+Space" }.FirstOrDefault(Hotkey.Register);
-                    Log.Write("hotkey " + Store.Current.Settings.Hotkey + " not available, using " + (free ?? "none"));
-                    Store.Current.Settings.Hotkey = free ?? "";
-                    if (free == null) Hotkey.Register("");
-                    Store.Commit();
+                    // Nothing free (another app may hold the keys only briefly, as at sign-in): put the user's own key back and save nothing,
+                    // so the page says "Not available" rather than "Off" and the next start tries it again.
+                    if (free == null) { Hotkey.SetBinding(st0, "panel", was); Hotkey.Register("panel"); }
+                    Log.Write("hotkey " + was + " not available, using " + (free ?? "none"));
+                    refused.Remove("panel");
+                    if (free != null) Store.Commit(); // only a fallback that was actually registered is kept
                 }
-
-                // Registered after the main shortcut, so if the two ever clash it is this newer one that gives way.
-                bool switcherKeyOk = Hotkey.RegisterSwitcher(Store.Current.Settings.SwitcherHotkey);
-                if (!switcherKeyOk) Log.Write("switcher shortcut not available: " + Store.Current.Settings.SwitcherHotkey);
-                else if (Environment.GetEnvironmentVariable("SLATE_DIAG") == "1") Log.Write("switcher shortcut registered: " + Store.Current.Settings.SwitcherHotkey);
+                foreach (var id in refused) Log.Write("shortcut " + id + " not available: " + Hotkey.Binding(Store.Current.Settings, id));
+                if (Environment.GetEnvironmentVariable("SLATE_DIAG") == "1") Log.Write("shortcuts: " + string.Join(", ", Hotkey.Actions.Select(a => a.Id + "=" + Hotkey.Binding(Store.Current.Settings, a.Id) + " " + Hotkey.State(a.Id))));
                 BuildTray();
                 tidyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
                 tidyTimer.Tick += (s, e) => AutoTidy();
@@ -218,6 +148,7 @@ namespace Slate
                 // A polite way to close Slate from outside (the installer, an update, the uninstaller): it restores the taskbar on the way out.
                 var quitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, Installer.QuitEventName + suffix);
                 ThreadPool.RegisterWaitForSingleObject(quitSignal, (state, timedOut) => app.Dispatcher.BeginInvoke(new Action(Quit)), null, -1, true);
+                Features.Init(); // every feature file, once the panel, the shortcuts and the tray icon exist
 
                 var snapDir = Environment.GetEnvironmentVariable("SLATE_SNAPSHOT_DIR");
                 if (Paths.TestMode && !string.IsNullOrWhiteSpace(snapDir)) Snapshots(snapDir);
@@ -236,8 +167,10 @@ namespace Slate
                         }
                         recover.Stop();
                         var st = Store.Current.Settings;
-                        if (!Hotkey.Register(st.Hotkey)) Log.Write("hotkey " + st.Hotkey + " not available after recovery");
-                        Hotkey.RegisterSwitcher(st.SwitcherHotkey);
+                        foreach (var id in Hotkey.RegisterAll()) Log.Write("shortcut " + id + " not available after recovery: " + Hotkey.Binding(st, id));
+                        KeyboardHook.Apply(st.AltTabReplace);
+                        TrayHost.Apply(st.TrayIcons);
+                        Ext.RunSettingsChanged(st); // the features were set up from the stand-in settings: give them the real ones
                         SetWatching(st.AutoTidy);
                         if (st.HideDesktopIcons) Shell.SetDesktopIconsHidden(true);
                         TaskbarControl.Enforce(st.HideTaskbar);
@@ -301,7 +234,8 @@ namespace Slate
                 sidebar.DebugOpen(false); settings.ShowTab("apps");
             });
             steps.Enqueue(() => { Snap(sidebar, f("06-rail-apps")); Snap(settings, f("07-apps")); settings.ShowTab("prefs"); });
-            steps.Enqueue(() => { Snap(settings, f("08-prefs")); settings.ShowTab("apps"); settings.DebugPicker(); });
+            steps.Enqueue(() => { Snap(settings, f("08-prefs")); settings.ShowTab("keys"); });
+            steps.Enqueue(() => { Snap(settings, f("08b-shortcuts")); settings.ShowTab("apps"); settings.DebugPicker(); });
             steps.Enqueue(() => { });
             steps.Enqueue(() => { Snap(settings, f("09-picker")); var p = System.Diagnostics.Process.GetCurrentProcess(); Log.Write("memory MB working=" + p.WorkingSet64 / 1048576 + " private=" + p.PrivateMemorySize64 / 1048576); });
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1300) };
@@ -349,6 +283,7 @@ namespace Slate
 
         static void Cleanup()
         {
+            Features.Shutdown(); // first: the tray host must be gone before the taskbar is asked to come back (it shares the taskbar's window class)
             if (TaskbarControl.Hidden) TaskbarControl.Restore(); // never leave the PC without a taskbar when Slate is not running
             Hotkey.Release();
             if (switcher != null) { switcher.CloseForGood(); switcher = null; }
@@ -397,8 +332,9 @@ namespace Slate
         public static void ChangeSettings(Action<Settings> change)
         {
             var s = Store.Current.Settings;
-            bool autostart = s.Autostart, hide = s.HideDesktopIcons, auto = s.AutoTidy, noBar = s.HideTaskbar;
-            string hotkey = s.Hotkey, switchKey = s.SwitcherHotkey;
+            bool autostart = s.Autostart, hide = s.HideDesktopIcons, auto = s.AutoTidy, noBar = s.HideTaskbar, altTab = s.AltTabReplace, trayIcons = s.TrayIcons;
+            var keysBefore = Hotkey.Actions.ToDictionary(a => a.Id, a => Hotkey.Binding(s, a.Id));
+            var storedBefore = Hotkey.Actions.ToDictionary(a => a.Id, a => Hotkey.Stored(s, a.Id));
             change(s);
             string problem = null;
             if (s.Autostart != autostart)
@@ -409,19 +345,23 @@ namespace Slate
             if (s.HideDesktopIcons != hide) Shell.SetDesktopIconsHidden(s.HideDesktopIcons);
             if (s.AutoTidy != auto) SetWatching(s.AutoTidy);
             if (s.HideTaskbar != noBar) TaskbarControl.Enforce(s.HideTaskbar);
-            if (s.SwitcherHotkey != switchKey && !Hotkey.RegisterSwitcher(s.SwitcherHotkey))
+            if (s.AltTabReplace != altTab) KeyboardHook.Apply(s.AltTabReplace);
+            if (s.TrayIcons != trayIcons) TrayHost.Apply(s.TrayIcons);
+            // Shortcuts: each changed one is checked and registered; one Windows will not give is put back as it was.
+            foreach (var a in Hotkey.Actions)
             {
-                problem = s.SwitcherHotkey + " is already used by Windows or another app. Pick a different shortcut.";
-                s.SwitcherHotkey = switchKey;
-                Hotkey.RegisterSwitcher(switchKey);
-            }
-            if (s.Hotkey != hotkey && !Hotkey.Register(s.Hotkey))
-            {
-                problem = s.Hotkey + " is already used by Windows or another app. Pick a different shortcut.";
-                s.Hotkey = hotkey;
-                Hotkey.Register(hotkey);
+                var now = Hotkey.Binding(s, a.Id);
+                if (now == keysBefore[a.Id]) continue;
+                string other = now.Length > 0 ? Hotkey.ConflictWith(s, a.Id, now) : null;
+                if (now.Length > 0 && Hotkey.ReservedByWindows(now)) problem = "Windows keeps " + Hotkey.Display(now) + " for itself. Pick a different shortcut.";
+                else if (other != null) problem = Hotkey.Display(now) + " is already used for " + Hotkey.Find(other).Label + ". Pick a different shortcut.";
+                else if (Hotkey.Register(a.Id)) continue;
+                else problem = Hotkey.Display(now) + " is already used by Windows or another app. Pick a different shortcut.";
+                Hotkey.Restore(s, a.Id, storedBefore[a.Id]);
+                Hotkey.Register(a.Id);
             }
             Store.Commit();
+            Ext.RunSettingsChanged(s);
             if (problem != null) throw new InvalidOperationException(problem);
         }
 
@@ -449,11 +389,12 @@ namespace Slate
                 icon = System.Drawing.Icon.FromHandle(bmp.GetHicon());
             }
             tray = new System.Windows.Forms.NotifyIcon { Icon = icon, Text = "Slate", Visible = true };
-            var menu = new System.Windows.Forms.ContextMenuStrip();
+            var menu = trayMenu = new System.Windows.Forms.ContextMenuStrip();
             menu.Items.Add("Open settings", null, (s, e) => ShowSettings("apps"));
             menu.Items.Add("Tidy desktop...", null, (s, e) => ShowSettings("tidy"));
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add("Quit Slate", null, (s, e) => Quit());
+            menu.Opening += (s, e) => Ext.ExtendTray(menu); // features add their entries (Tag "ext") each time it opens
             tray.ContextMenuStrip = menu;
             tray.MouseClick += (s, e) => { if (e.Button == System.Windows.Forms.MouseButtons.Left) ShowSettings("apps"); };
         }
@@ -695,6 +636,9 @@ namespace Slate
                 // hotkey text
                 Check(Hotkey.Describe(ModifierKeys.Control | ModifierKeys.Alt, Key.Space) == "Ctrl+Alt+Space" && Hotkey.Describe(ModifierKeys.None, Key.A) == null, "hotkey description");
                 Check(FlyoutWindow.ColumnsFor(1) == 1 && FlyoutWindow.ColumnsFor(3) == 3 && FlyoutWindow.ColumnsFor(4) == 2 && FlyoutWindow.ColumnsFor(7) == 3 && FlyoutWindow.ColumnsFor(12) == 4 && FlyoutWindow.ColumnsFor(40) == 5, "folder pop-out columns");
+
+                Foundation(root);
+                Features.SelfTest(Check, root);
             }
             catch (Exception ex) { Check(false, "self-test crashed: " + ex); }
             finally
@@ -704,6 +648,118 @@ namespace Slate
                 try { Directory.Delete(root, true); } catch { }
             }
             return failures == 0 ? 0 : 1;
+        }
+
+        // 0.4: saved data from older versions, shortcuts, smart groups, displays and the extension points.
+        static void Foundation(string root)
+        {
+            var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+            Func<string, State> load = text => { File.WriteAllText(Paths.StateFile, text); Store.Load(); return Store.Current; };
+
+            // a 0.3 file keeps both of its shortcuts; only a fresh install gets the new switcher default
+            var old = load("{\"Settings\":{\"Hotkey\":\"Ctrl+Alt+Space\",\"SwitcherHotkey\":\"Ctrl+Alt+Shift+Win+S\"}}");
+            Check(Hotkey.Binding(old.Settings, "panel") == "Ctrl+Alt+Space" && Hotkey.Binding(old.Settings, "switcher") == "Ctrl+Alt+Shift+Win+S", "a 0.3 file keeps its panel and switcher shortcuts");
+            Check(new Settings().SwitcherHotkey == Hotkey.SwitcherDefault && Hotkey.DefaultSwitcherFor(new[] { "en-NZ", "fr-FR" }) == "Alt+Oem3" && Hotkey.DefaultSwitcherFor(new[] { "en-US", "ja-JP" }) == "Ctrl+Alt+Oem3", "fresh installs get Alt+` for the switcher (Ctrl+Alt+` where an input method uses Alt+`): " + Hotkey.SwitcherDefault);
+            Check(Hotkey.Binding(old.Settings, "launcher") == "Alt+Shift+Space" && Hotkey.Binding(old.Settings, "tray") == "" && old.Settings.Hotkeys.Count == 0, "a shortcut with nothing saved uses its default, also in a 0.3 file (existing users get the launcher key on purpose, see decisions)");
+            Check(old.Settings.DataVersion == 1 && old.Settings.GroupOpen == "hover" && old.Settings.CheckForUpdates && old.Settings.TrackUsage && !old.Settings.AltTabReplace && !old.Settings.TrayIcons && old.Settings.Monitor == "", "new settings start at their defaults, and the data is marked as this version");
+
+            old.Settings.Hotkeys["launcher"] = "";
+            Store.Save(); Store.Load();
+            Check(Store.Current.Settings.Hotkeys.ContainsKey("launcher") && Hotkey.Binding(Store.Current.Settings, "launcher") == "", "a shortcut turned off stays off after a restart");
+            var nulls = load("{\"Settings\":{\"Hotkeys\":null,\"GroupOpen\":\"sideways\",\"Monitor\":null,\"SwitcherHotkey\":null}}");
+            Check(nulls.Settings.Hotkeys != null && nulls.Settings.Hotkeys.Count == 0 && nulls.Settings.GroupOpen == "hover" && nulls.Settings.Monitor == "" && nulls.Settings.SwitcherHotkey == "", "missing or odd values are mended");
+            var pinned = load("{\"Settings\":{\"Hotkey\":\"Ctrl+Alt+Space\",\"Hotkeys\":{\"panel\":\"Ctrl+P\",\"switcher\":\"Ctrl+S\",\"launcher\":\"Ctrl+Alt+L\"}}}");
+            Check(!pinned.Settings.Hotkeys.ContainsKey("panel") && !pinned.Settings.Hotkeys.ContainsKey("switcher") && Hotkey.Binding(pinned.Settings, "launcher") == "Ctrl+Alt+L" && Hotkey.Binding(pinned.Settings, "panel") == "Ctrl+Alt+Space", "the panel and switcher shortcuts are only ever kept in their own fields");
+            // 0.3 could move the panel to Alt+Shift+Space when its own key was taken: the launcher then starts off instead of clashing
+            var moved = load("{\"Settings\":{\"Hotkey\":\"Alt+Shift+Space\",\"SwitcherHotkey\":\"Ctrl+Alt+Shift+Win+S\"}}");
+            Check(Hotkey.Binding(moved.Settings, "launcher") == "" && Hotkey.Binding(moved.Settings, "panel") == "Alt+Shift+Space", "a new shortcut whose default is already one of the user's own starts off");
+
+            // unknown things in the file are ignored or made ordinary, and no app is ever dropped
+            var odd = load("{\"Bogus\":1,\"Settings\":{\"Nope\":true},\"Groups\":[{\"Id\":\"w\",\"Name\":\"Weird\",\"Kind\":\"weird\"},{\"Id\":\"r\",\"Name\":\"Recent\",\"Kind\":\"recent\"}],"
+                + "\"Apps\":[{\"Id\":\"a1\",\"Name\":\"One\",\"Kind\":\"file\",\"Target\":\"C:\\\\one.exe\",\"GroupId\":\"w\"},{\"Id\":\"a2\",\"Name\":\"Two\",\"Kind\":\"file\",\"Target\":\"C:\\\\two.exe\",\"GroupId\":\"r\"}]}");
+            var weird = odd.Groups.FirstOrDefault(g => g.Id == "w");
+            var recent = odd.Groups.FirstOrDefault(g => g.Id == "r");
+            Check(odd.Apps.Count == 2 && weird != null && weird.Kind == "" && recent != null && recent.Kind == "recent", "a file with unknown fields loads, keeps every app, and an unknown group kind becomes ordinary");
+            Check(odd.Apps.First(a => a.Id == "a1").GroupId == "w" && odd.Apps.First(a => a.Id == "a2").GroupId == "apps", "an app saved in a smart group goes back to Apps");
+            var visible = odd.Apps.ToList();
+            Check(GroupMembers.IsSmart(recent) && !GroupMembers.IsSmart(weird) && GroupMembers.For(recent, visible).Count == 0 && GroupMembers.For(weird, visible).Select(a => a.Id).SequenceEqual(new[] { "a1" }), "a smart group with nothing to work it out is empty; an ordinary one lists its members");
+            GroupMembers.Resolvers["recent"] = (g, v) => v.Take(1).ToList();
+            bool raised = false;
+            Action onChange = () => raised = true;
+            GroupMembers.Changed += onChange;
+            GroupMembers.RaiseChanged();
+            GroupMembers.Changed -= onChange;
+            Check(GroupMembers.For(recent, visible).Count == 1 && raised, "a smart group shows what its resolver picks, and can say when that changes");
+            GroupMembers.Resolvers.Remove("recent");
+            var once = json.Serialize(Store.Current);
+            Store.Normalise(); Store.Normalise();
+            Check(json.Serialize(Store.Current) == once, "tidying the saved data twice changes nothing the second time");
+
+            // new entries can go straight into a group, but never into a smart one
+            var adds = Path.Combine(root, "adds");
+            Directory.CreateDirectory(adds);
+            string f1 = Path.Combine(adds, "one.txt"), f2 = Path.Combine(adds, "two.txt");
+            File.WriteAllText(f1, "1"); File.WriteAllText(f2, "2");
+            int n1 = Organiser.AddApps(new[] { Tuple.Create("file", f1, (string)null) }, "manual", "w");
+            int n2 = Organiser.AddApps(new[] { Tuple.Create("file", f2, (string)null) }, "manual", "r");
+            Check(n1 == 1 && n2 == 1 && Store.Current.Apps.First(a => a.Target == f1).GroupId == "w" && Store.Current.Apps.First(a => a.Target == f2).GroupId == "apps", "added apps land in the chosen group, and a smart group sends them to Apps");
+            AppEntry heard = null;
+            Action<AppEntry> listen = a => heard = a;
+            Shell.Launched += listen;
+            try { Shell.Launch(new AppEntry { Id = "", Name = "Gone", Kind = "file", Target = Path.Combine(adds, "missing.exe") }); } catch (FileNotFoundException) { }
+            Shell.Launched -= listen;
+            Check(heard == null, "a launch that fails is not reported as a launch");
+
+            // shortcut names, including the wider key set
+            Func<ModifierKeys, Key, string, bool> round = (m, k, text) =>
+            {
+                uint mods, vk;
+                return Hotkey.Describe(m, k) == text && Hotkey.TryParse(text, out mods, out vk) && vk == (uint)KeyInterop.VirtualKeyFromKey(k);
+            };
+            Check(round(ModifierKeys.Control | ModifierKeys.Alt, Key.Space, "Ctrl+Alt+Space") && round(ModifierKeys.Alt, Key.Tab, "Alt+Tab") && round(ModifierKeys.Alt, Key.Oem3, "Alt+Oem3")
+                  && round(ModifierKeys.Control | ModifierKeys.Shift, Key.Left, "Ctrl+Shift+Left") && round(ModifierKeys.Windows, Key.PageUp, "Win+PageUp") && round(ModifierKeys.None, Key.F13, "F13")
+                  && round(ModifierKeys.Control, Key.NumPad5, "Ctrl+NumPad5") && round(ModifierKeys.Control | ModifierKeys.Alt, Key.D7, "Ctrl+Alt+7") && round(ModifierKeys.Alt, Key.OemTilde, "Alt+Oem3"), "shortcut names round trip, PageUp and the OEM keys by their own names");
+            Check(Hotkey.Describe(ModifierKeys.Shift, Key.Tab) == null && Hotkey.Describe(ModifierKeys.None, Key.A) == null && Hotkey.Describe(ModifierKeys.Control, Key.Escape) == null && Hotkey.Describe(ModifierKeys.Shift, Key.F5) == "Shift+F5", "keys that cannot be a shortcut on their own are refused");
+            uint om, ov;
+            Check(Hotkey.TryParse("Ctrl+Alt+Shift+Win+S", out om, out ov) && om == 0xF && ov == 0x53 && Hotkey.TryParse("ctrl+alt+space", out om, out ov) && !Hotkey.TryParse("Ctrl+Nonsense", out om, out ov) && !Hotkey.TryParse("", out om, out ov), "saved shortcuts from older versions still read");
+            Check(Hotkey.ReservedByWindows("Alt+Tab") && Hotkey.ReservedByWindows("Alt+Space") && Hotkey.ReservedByWindows("Alt+F4") && Hotkey.ReservedByWindows("Ctrl+Alt+Delete") && Hotkey.ReservedByWindows("Win+L") && !Hotkey.ReservedByWindows("Ctrl+Alt+Space"), "keys Windows keeps for itself are known");
+            Check(Hotkey.CommonAppShortcut("Ctrl+C") && Hotkey.CommonAppShortcut("Ctrl+Tab") && Hotkey.CommonAppShortcut("Alt+Left") && !Hotkey.CommonAppShortcut("Ctrl+Alt+C"), "keys most apps use get a warning");
+            var ks = new Settings { Hotkey = "Ctrl+Alt+Space", SwitcherHotkey = "Alt+Oem3" };
+            Check(Hotkey.ConflictWith(ks, "launcher", "ctrl+alt+space") == "panel" && Hotkey.ConflictWith(ks, "panel", "Ctrl+Alt+Space") == null && Hotkey.ConflictWith(ks, "tray", "Alt+Oem3") == "switcher" && Hotkey.ConflictWith(ks, "tray", "Ctrl+Alt+T") == null, "a shortcut already used by another Slate action is found, never the action itself");
+            Hotkey.SetBinding(ks, "tray", "Ctrl+Alt+T"); Hotkey.SetBinding(ks, "switcher", "Alt+F2");
+            Check(ks.Hotkeys["tray"] == "Ctrl+Alt+T" && ks.SwitcherHotkey == "Alt+F2" && Hotkey.Stored(ks, "launcher") == null, "each shortcut is saved in its own place");
+            Hotkey.Restore(ks, "tray", null);
+            Check(!ks.Hotkeys.ContainsKey("tray") && Hotkey.Binding(ks, "tray") == "", "a refused change is put back exactly as it was");
+            var shown = Hotkey.Display("Alt+Oem3");
+            Check(shown.StartsWith("Alt+") && shown.Length > 4 && shown.IndexOf("Oem", StringComparison.OrdinalIgnoreCase) < 0 && Hotkey.Display("Ctrl+NumPad5") == "Ctrl+Num 5" && Hotkey.Display("") == "", "shortcuts read the way the keyboard shows them (" + shown + ")");
+            Check(Hotkey.Actions.Select(a => a.NativeId).Distinct().Count() == Hotkey.Actions.Count && Hotkey.Actions.Select(a => a.Id).SequenceEqual(new[] { "panel", "launcher", "switcher", "tray" })
+                  && Hotkey.Actions.Where(a => a.Default != "").All(a => Hotkey.ConflictWith(new Settings(), a.Id, a.Default) == null && !Hotkey.ReservedByWindows(a.Default)), "every shortcut has its own id, and the defaults never clash with each other or with Windows");
+
+            // displays: read-only
+            var mons = Monitors.All();
+            var wa = SystemParameters.WorkArea;
+            var primary = mons.FirstOrDefault(m => m.Primary);
+            Func<Rect, bool> nearWork = r => Math.Abs(r.Left - wa.Left) < 1.5 && Math.Abs(r.Top - wa.Top) < 1.5 && Math.Abs(r.Width - wa.Width) < 1.5 && Math.Abs(r.Height - wa.Height) < 1.5;
+            Check(mons.Count >= 1 && mons.Count(m => m.Primary) == 1 && mons.All(m => m.R > m.L && m.B > m.T && m.Dpi >= 96 && m.Device.Length > 0 && m.Label.StartsWith("Display ")), "displays are listed (" + string.Join("; ", mons.Select(m => m.Label + " " + (m.R - m.L) + "x" + (m.B - m.T) + " at " + m.Dpi + " dpi")) + ")");
+            Check(Monitors.WorkAreaDips("") == wa && Monitors.WorkAreaDips("\\\\.\\NOPE") == wa && (primary == null || nearWork(Monitors.WorkAreaDips(primary.Device))), "the main display's work area matches Windows' own figure, an unknown display falls back to it (" + (primary == null ? "?" : Monitors.WorkAreaDips(primary.Device).ToString()) + " vs " + wa + ")");
+            WindowSpot spot;
+            Check(!Placement.Get(IntPtr.Zero, out spot) && !Placement.Set(IntPtr.Zero, new WindowSpot()) && Monitors.Find("\\\\.\\NOPE") == null, "window placement refuses nonsense quietly");
+            Check(Screens.WorkArea.Width > 0 && Screens.Bounds.Width > 0, "the panel's display has a size");
+
+            // the tray menu: what features add is taken out again before the next opening
+            var strip = new System.Windows.Forms.ContextMenuStrip();
+            strip.Items.Add("Quit Slate");
+            Action<System.Windows.Forms.ContextMenuStrip> extra = m => m.Items.Insert(0, new System.Windows.Forms.ToolStripMenuItem("Update") { Tag = "ext" });
+            Ext.TrayMenu.Add(extra);
+            Ext.TrayMenu.Add(m => { throw new InvalidOperationException("a broken feature"); });
+            Ext.ExtendTray(strip); Ext.ExtendTray(strip);
+            Check(strip.Items.Count == 2 && strip.Items[0].Text == "Update" && strip.Items[1].Text == "Quit Slate", "tray menu entries from features are added once per opening, and a broken one is skipped");
+            Ext.TrayMenu.Clear();
+            strip.Dispose();
+            Ext.AddSettingsRow("test", 5, w => null);
+            Ext.AddSettingsRow("test", 1, w => { throw new InvalidOperationException("broken row"); });
+            Check(Ext.BuildRows(null, "test").Count == 0, "a settings row that fails is left out");
+            Ext.SettingsRows.RemoveAll(r => r.Page == "test");
         }
     }
 }
