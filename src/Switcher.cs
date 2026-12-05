@@ -38,6 +38,9 @@ namespace Slate
         readonly DispatcherTimer holdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
         DateTime summonedAt;
         bool stepped;
+        // Set by the Alt+Tab hook after it summons the list: there a quick tap and release switches straight back to the
+        // previous window, as Windows' own Alt+Tab does, instead of leaving the list open. Cleared on every fresh summon.
+        public bool QuickTapChooses;
         static readonly TimeSpan QuickTap = TimeSpan.FromMilliseconds(350);
 
         static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
@@ -60,7 +63,7 @@ namespace Slate
             if (ShortcutHeld()) return;
             holdTimer.Stop();
             // Let go: if you held it to look or step, that is your choice made. A quick tap just opened the list.
-            bool chose = stepped || DateTime.UtcNow - summonedAt >= QuickTap;
+            bool chose = QuickTapChooses || stepped || DateTime.UtcNow - summonedAt >= QuickTap;
             if (chose && selected >= 0 && selected < shown.Count) Go(shown[selected]);
         }
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd, int index);
@@ -72,6 +75,7 @@ namespace Slate
         readonly StackPanel list;
         readonly ScrollViewer scroll;
         readonly TextBlock empty;
+        readonly TextBlock hint;                            // filled in by Summon, once the shortcut that called the list is known
         readonly List<Button> rows = new List<Button>();
         List<OpenWindow> all = new List<OpenWindow>();
         List<OpenWindow> shown = new List<OpenWindow>();
@@ -103,7 +107,7 @@ namespace Slate
             list = new StackPanel();
             scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = list, Focusable = false, MaxHeight = 48 * 9 + 8 };
             empty = new TextBlock { Text = "No window matches that.", Foreground = Ui.Brush("Ink3"), Margin = new Thickness(22, 10, 0, 14), Visibility = Visibility.Collapsed };
-            var hint = new TextBlock { Text = "Hold and tap to step, let go to switch   ·   or type, Enter   ·   Esc", Foreground = Ui.Brush("Ink3"), FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 10) };
+            hint = new TextBlock { Text = "", Foreground = Ui.Brush("Ink3"), FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 10) };
             var stack = new StackPanel();
             stack.Children.Add(box);
             stack.Children.Add(scroll);
@@ -139,6 +143,8 @@ namespace Slate
             previous = OpenWindows.Foreground();
             summonedAt = DateTime.UtcNow;
             stepped = false;
+            QuickTapChooses = false;
+            hint.Text = HintFor(Shortcut);
             if (ShortcutHeld()) holdTimer.Start(); else holdTimer.Stop();
             all = OpenWindows.Snapshot(true);
             icons.Clear();
@@ -269,6 +275,26 @@ namespace Slate
         {
             if (rows.Count == 0) return;
             Select(((selected < 0 ? 0 : selected) + by + rows.Count) % rows.Count);
+        }
+
+        // A step from outside the window (the Alt+Tab hook swallows Tab, so the list never sees the key itself).
+        public void Step(int by) { stepped = true; Move(by); }
+
+        // The Alt+Tab hook saw Alt go up. The hold timer normally notices that too, but if the UI thread was busy the list
+        // may have come up only after Alt was already released, and then no hold timer runs: this makes the switch anyway.
+        public void Release()
+        {
+            if (!IsVisible || !QuickTapChooses) return;
+            holdTimer.Stop();
+            if (selected >= 0 && selected < shown.Count) Go(shown[selected]);
+        }
+
+        // "Alt+Oem3" reads "Hold Alt and tap ` to step"; a shortcut with no held keys only opens the list.
+        public static string HintFor(string shortcut)
+        {
+            var parts = Hotkey.Display(shortcut ?? "").Split('+');
+            if (parts.Length < 2) return "Type to filter, arrows to move   ·   Enter   ·   Esc";
+            return "Hold " + string.Join("+", parts, 0, parts.Length - 1) + " and tap " + parts[parts.Length - 1] + " to step, let go to switch   ·   or type, Enter   ·   Esc";
         }
 
         void Go(OpenWindow w)
