@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Media;
@@ -18,8 +19,20 @@ namespace Slate
         // The layout of every sheet: frames in reading order, Cols to a row.
         public const int Frames = 60, Cols = 10, Rows = 6, Cell = 96, Fps = 15;
 
-        public static readonly string[] Names = { "star", "bolt", "cube", "grid" };
-        public static readonly string[] Labels = { "Star", "Bolt", "Cube", "Grid" };
+        public static readonly string[] BuiltIn = { "star", "bolt", "cube", "grid" };
+        static readonly string[] builtInLabels = { "Star", "Bolt", "Cube", "Grid" };
+        // Built-in icons first, then the user's packs. IconPacks.Reload swaps these whole, so a reader never sees half a list.
+        static volatile string[] names = BuiltIn, labels = builtInLabels;
+        public static string[] Names { get { return names; } }
+        public static string[] Labels { get { return labels; } }
+
+        // Called by IconPacks.Reload with the packs found: built-ins stay first, and cached pack sheets (and cached misses) are dropped.
+        public static void SetPacks(IList<string> packNames, IList<string> packLabels)
+        {
+            names = BuiltIn.Concat(packNames).ToArray();
+            labels = builtInLabels.Concat(packLabels).ToArray();
+            foreach (var k in sheets.Keys.Where(k => Array.IndexOf(BuiltIn, k) < 0).ToList()) sheets.Remove(k);
+        }
         public const string None = "none"; // the group keeps its mosaic of app icons
 
         static readonly Dictionary<string, BitmapSource> sheets = new Dictionary<string, BitmapSource>();
@@ -35,23 +48,32 @@ namespace Slate
             {
                 using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Slate.Icon." + name))
                 {
-                    if (s != null)
+                    if (s != null) made = Decode(s, name);
+                    else
                     {
-                        var bi = new BitmapImage();
-                        bi.BeginInit();
-                        bi.CacheOption = BitmapCacheOption.OnLoad;
-                        bi.StreamSource = s;
-                        bi.EndInit();
-                        bi.Freeze();
-                        // a sheet of the wrong size would show slices of neighbouring frames, so it is not used at all
-                        if (bi.PixelWidth == Cols * Cell && bi.PixelHeight == Rows * Cell) made = bi;
-                        else Log.Write("group icon " + name + " has the wrong size: " + bi.PixelWidth + "x" + bi.PixelHeight);
+                        // not built in: a pack file, read into memory first so the file is never left locked
+                        var file = IconPacks.PathOf(name);
+                        if (file != null) using (var ms = new MemoryStream(File.ReadAllBytes(file))) made = Decode(ms, name);
                     }
                 }
             }
             catch (Exception ex) { Log.Write("group icon " + name + " could not be read: " + ex.Message); }
             sheets[name] = made;
             return made;
+        }
+
+        static BitmapSource Decode(Stream s, string name)
+        {
+            var bi = new BitmapImage();
+            bi.BeginInit();
+            bi.CacheOption = BitmapCacheOption.OnLoad;
+            bi.StreamSource = s;
+            bi.EndInit();
+            bi.Freeze();
+            // a sheet of the wrong size would show slices of neighbouring frames, so it is not used at all
+            if (bi.PixelWidth == Cols * Cell && bi.PixelHeight == Rows * Cell) return bi;
+            Log.Write("group icon " + name + " has the wrong size: " + bi.PixelWidth + "x" + bi.PixelHeight);
+            return null;
         }
 
         // Which icon a group shows: the one chosen for it, or a guess from its name. null = none, show the mosaic.
