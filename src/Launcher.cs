@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -230,7 +231,7 @@ namespace Slate
         readonly Border panel;
         readonly TextBox box;
         readonly StackPanel list;
-        readonly TextBlock empty;
+        readonly TextBlock empty, announcer;
         readonly List<Button> rows = new List<Button>();
         List<LaunchItem> items = new List<LaunchItem>();
         List<LaunchItem> shown = new List<LaunchItem>();
@@ -273,6 +274,11 @@ namespace Slate
             stack.Children.Add(box);
             stack.Children.Add(list);
             stack.Children.Add(empty);
+            announcer = A11y.LiveText();
+            stack.Children.Add(announcer);
+            AutomationProperties.SetName(box, "Open an app, a Start menu item or a window");
+            A11y.Help(box, "Type a name. Up and Down move through the results, Enter opens, Escape goes back.");
+            AutomationProperties.SetName(list, "Results");
             var rim = new LinearGradientBrush(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), 60);
             panel = new Border { CornerRadius = new CornerRadius(22), BorderBrush = rim, BorderThickness = new Thickness(1.2), Margin = new Thickness(Edge), Child = stack,
                 Background = new SolidColorBrush(Color.FromArgb(0xF2, 0x14, 0x17, 0x22)) }; // solid until the real glass is in place
@@ -295,6 +301,7 @@ namespace Slate
         {
             if (IsVisible) { Activate(); box.Focus(); return; } // up, but another app kept the keyboard: take it now
             previous = OpenWindows.Foreground();
+            lastSaid = null; // a fresh summon says its first result again
             apps = Store.Current.Apps.Where(a => !a.Hidden).ToList();
             windows = OpenWindows.Snapshot(true);
             appById.Clear();
@@ -449,8 +456,9 @@ namespace Slate
                 grid.Children.Add(tile);
                 grid.Children.Add(name);
                 grid.Children.Add(source);
-                var b = new Button { Style = Ui.Style("Row"), Content = grid, ToolTip = tip };
+                var b = new Button { Style = Ui.Style("Row"), Content = grid, ToolTip = tip, IsTabStop = false }; // Tab steps the highlight, never into the rows
                 b.Click += (s, e) => Run(it);
+                AutomationProperties.SetName(b, A11y.LaunchName(it.Name, it.Source, it.Source == "slate" && runningApp.ContainsKey(it.Key)));
                 rows.Add(b);
                 list.Children.Add(b);
             }
@@ -488,7 +496,12 @@ namespace Slate
             foreach (var r in rows) r.Tag = null;
             selected = rows.Count == 0 ? -1 : Math.Max(0, Math.Min(index, rows.Count - 1));
             if (selected >= 0) rows[selected].Tag = "kb";
+            // The keyboard stays in the box, so the highlighted result is spoken. Icons arriving redraw the rows without
+            // changing anything a listener cares about: only a different sentence is said.
+            var say = selected >= 0 ? AutomationProperties.GetName(rows[selected]) + ", " + A11y.Of(selected, rows.Count) : empty.Text;
+            if (say != lastSaid) { lastSaid = say; A11y.Announce(announcer, say); }
         }
+        string lastSaid;
 
         void Move(int by)
         {

@@ -56,11 +56,14 @@ namespace Slate
         // The two smart group kinds. Members come from the visible apps only, so hidden and removed apps never show.
         public static void RegisterResolvers()
         {
-            recentResolver = (g, visible) => Recent(visible, Snapshot());
-            frequentResolver = (g, visible) => Frequent(visible, Snapshot(), DateTime.UtcNow);
+            // Off means the groups stop showing the history too, not only that nothing new is noted (the file stays until "Clear history").
+            recentResolver = (g, visible) => Tracking() ? Recent(visible, Snapshot()) : new List<AppEntry>();
+            frequentResolver = (g, visible) => Tracking() ? Frequent(visible, Snapshot(), DateTime.UtcNow) : new List<AppEntry>();
             GroupMembers.Resolvers["recent"] = recentResolver;
             GroupMembers.Resolvers["frequent"] = frequentResolver;
         }
+
+        static bool Tracking() { var st = Store.Current; return st != null && st.Settings != null && st.Settings.TrackUsage; }
 
         static void UnregisterResolvers()
         {
@@ -309,6 +312,10 @@ namespace Slate
                 Record(b, DateTime.UtcNow);
                 GroupMembers.Changed -= onChange;
                 check(raised && GroupMembers.For(recent, visible).First().Id == "u-paint", "usage: a launch tells the panel, and the Recent group follows it");
+                st.Settings.TrackUsage = false;
+                check(GroupMembers.For(recent, visible).Count == 0 && GroupMembers.For(new Group { Id = "g-freq", Name = "Frequent", Kind = "frequent" }, visible).Count == 0 && Snapshot().Count > 0,
+                    "usage: with Remember what I open off, Recent and Frequent show nothing (the history is kept until cleared)");
+                st.Settings.TrackUsage = true;
 
                 Clear();
                 check(Snapshot().Count == 0 && !File.Exists(Path.Combine(Paths.DataDir, "usage.json")), "usage: Clear history forgets everything and removes the file");

@@ -210,6 +210,7 @@ namespace Slate
                     foreach (var p in now) seen.Add(p.Value);
                     foreach (var pair in Match(remaining, ready, placed))
                     {
+                        if (Placement.Hung(pair.Value)) continue; // not answering yet: left for a later tick, not placed now
                         placed.Add(pair.Value);
                         remaining.Remove(pair.Key);
                         // false for a window of an app running as administrator, which Slate may not move: left alone, quietly

@@ -34,7 +34,7 @@ namespace Slate
             new HotkeyAction { Id = "panel", Label = "Open the panel", Description = "Opens the panel with search ready.", Default = "Ctrl+Alt+Space", NativeId = 0x51A7 },
             new HotkeyAction { Id = "launcher", Label = "Type to launch", Description = "A box at the pointer: type part of a name to open an app, a Start menu item or a window.", Default = "Alt+Shift+Space", NativeId = 0x51A9 },
             new HotkeyAction { Id = "switcher", Label = "Window switcher", Description = "Every open window, at your pointer. Hold the shortcut and tap its last key to step, then let go to switch, like Alt+Tab. A quick tap leaves the list open to type or click.", Default = SwitcherDefault, NativeId = 0x51A8, Repeat = true },
-            new HotkeyAction { Id = "tray", Label = "Show the system tray", Description = "Brings up the tray icons of other apps for a few seconds.", Default = "", NativeId = 0x51AA },
+            new HotkeyAction { Id = "tray", Label = "Show the system tray", Description = "Shows other apps' tray icons: in the panel when they are shown there, otherwise Windows' tray for a few seconds.", Default = "", NativeId = 0x51AA },
         };
 
         public static Func<bool> Suspended = () => false; // true while Settings is capturing a new shortcut: nothing fires

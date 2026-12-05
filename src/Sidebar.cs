@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -42,7 +43,7 @@ namespace Slate
     <Setter Property=""FontWeight"" Value=""SemiBold""/>
     <Setter Property=""Height"" Value=""36""/>
     <Setter Property=""Padding"" Value=""16,0""/>
-    <Setter Property=""FocusVisualStyle"" Value=""{x:Null}""/>
+    <Setter Property=""FocusVisualStyle"" Value=""{StaticResource Focus}""/>
     " + extra + @"
     <Setter Property=""Template"">
       <Setter.Value>
@@ -88,6 +89,24 @@ namespace Slate
   <FontFamily x:Key=""Body"">Segoe UI Variable Text, Segoe UI</FontFamily>
   <FontFamily x:Key=""Display"">Segoe UI Variable Display, Segoe UI</FontFamily>
   <FontFamily x:Key=""Glyphs"">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+
+  <!-- Where the keyboard is (feature 15). WPF draws a focus visual only when focus arrived from the keyboard, so a click
+       never leaves one behind. Focus: a ring around pills, switches and choices. RowFocus: the rounded shape of a row. -->
+  <Style x:Key=""Focus"">
+    <Setter Property=""Control.Template"">
+      <Setter.Value>
+        <ControlTemplate><Border CornerRadius=""18"" Margin=""-3"" BorderThickness=""2"" BorderBrush=""{DynamicResource Accent}"" SnapsToDevicePixels=""True""/></ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key=""RowFocus"">
+    <Setter Property=""Control.Template"">
+      <Setter.Value>
+        <ControlTemplate><Border CornerRadius=""16"" Margin=""8,-1"" BorderThickness=""2"" BorderBrush=""{DynamicResource Accent}"" SnapsToDevicePixels=""True""/></ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style TargetType=""Slider""><Setter Property=""FocusVisualStyle"" Value=""{StaticResource Focus}""/></Style>
 " + Pill("Pill", "18", "") + Pill("PillPrimary", "18", Primary) + Pill("PillLeft", "18,7,7,18", Primary + @"<Setter Property=""Padding"" Value=""16,0,14,0""/>")
   + Pill("PillRight", "7,18,18,7", Primary + @"<Setter Property=""Padding"" Value=""0""/><Setter Property=""Width"" Value=""36""/>")
   + Pill("PillQuiet", "18", Quiet) + Pill("IconButton", "17", Round) + Pill("Tile", "13", @"<Setter Property=""Padding"" Value=""0""/><Setter Property=""Width"" Value=""44""/><Setter Property=""Height"" Value=""44""/><Setter Property=""Background"" Value=""Transparent""/><Setter Property=""BorderBrush"" Value=""Transparent""/>") + @"
@@ -125,7 +144,7 @@ namespace Slate
   <!-- A row in the sidebar: tile + label, with the small indicator bar from the left edge -->
   <Style x:Key=""Row"" TargetType=""Button"">
     <Setter Property=""Foreground"" Value=""{StaticResource Ink}""/>
-    <Setter Property=""FocusVisualStyle"" Value=""{x:Null}""/>
+    <Setter Property=""FocusVisualStyle"" Value=""{StaticResource RowFocus}""/>
     <Setter Property=""Template"">
       <Setter.Value>
         <ControlTemplate TargetType=""Button"">
@@ -206,7 +225,7 @@ namespace Slate
   </Style>
 
   <Style x:Key=""Switch"" TargetType=""CheckBox"">
-    <Setter Property=""FocusVisualStyle"" Value=""{x:Null}""/>
+    <Setter Property=""FocusVisualStyle"" Value=""{StaticResource Focus}""/>
     <Setter Property=""Template"">
       <Setter.Value>
         <ControlTemplate TargetType=""CheckBox"">
@@ -234,7 +253,7 @@ namespace Slate
     <Setter Property=""FontWeight"" Value=""SemiBold""/>
     <Setter Property=""Height"" Value=""30""/>
     <Setter Property=""Padding"" Value=""16,0""/>
-    <Setter Property=""FocusVisualStyle"" Value=""{x:Null}""/>
+    <Setter Property=""FocusVisualStyle"" Value=""{StaticResource Focus}""/>
     <Setter Property=""Template"">
       <Setter.Value>
         <ControlTemplate TargetType=""RadioButton"">
@@ -255,7 +274,7 @@ namespace Slate
     <Setter Property=""FontWeight"" Value=""SemiBold""/>
     <Setter Property=""Height"" Value=""44""/>
     <Setter Property=""Margin"" Value=""0,0,0,4""/>
-    <Setter Property=""FocusVisualStyle"" Value=""{x:Null}""/>
+    <Setter Property=""FocusVisualStyle"" Value=""{StaticResource Focus}""/>
     <Setter Property=""Template"">
       <Setter.Value>
         <ControlTemplate TargetType=""RadioButton"">
@@ -273,9 +292,29 @@ namespace Slate
     </Setter>
   </Style>
 
+  <!-- An accent colour in Preferences: a dot, ringed in white when it is the one chosen. A radio button, so the arrow
+       keys, Space and a screen reader all know it as one choice of several. -->
+  <Style x:Key=""Swatch"" TargetType=""RadioButton"">
+    <Setter Property=""FocusVisualStyle"" Value=""{StaticResource Focus}""/>
+    <Setter Property=""Width"" Value=""24""/>
+    <Setter Property=""Height"" Value=""24""/>
+    <Setter Property=""Margin"" Value=""4,0""/>
+    <Setter Property=""Cursor"" Value=""Hand""/>
+    <Setter Property=""Template"">
+      <Setter.Value>
+        <ControlTemplate TargetType=""RadioButton"">
+          <Border x:Name=""dot"" CornerRadius=""12"" Background=""{TemplateBinding Background}"" BorderBrush=""White"" BorderThickness=""0""/>
+          <ControlTemplate.Triggers>
+            <Trigger Property=""IsChecked"" Value=""True""><Setter TargetName=""dot"" Property=""BorderThickness"" Value=""2.5""/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <Style x:Key=""Pick"" TargetType=""ToggleButton"">
     <Setter Property=""Foreground"" Value=""{StaticResource Ink}""/>
-    <Setter Property=""FocusVisualStyle"" Value=""{x:Null}""/>
+    <Setter Property=""FocusVisualStyle"" Value=""{StaticResource Focus}""/>
     <Setter Property=""Template"">
       <Setter.Value>
         <ControlTemplate TargetType=""ToggleButton"">
@@ -487,6 +526,7 @@ namespace Slate
         ImageBrush glassBrush, rimBrush;
         bool isOpen, pinned, pinnedByHotkey, menuOpen, tipOpen, suppressed;
         int kb = -1;
+        readonly TextBlock announcer; // the live region: what the arrow keys land on in a pop-out, which never takes focus itself
 
         public SidebarWindow()
         {
@@ -619,6 +659,32 @@ namespace Slate
             searchTile.Click += (s, e) => { SetOpen(true); Activate(); search.Focus(); };
             search.TextChanged += (s, e) => { kb = -1; Render(); }; // a new search starts from its top hit
 
+            // Keyboard and screen reader (feature 15). Tab goes round the panel (mark, search, the list as one stop, then the
+            // status rows and the footer); inside the list the arrow keys move (OnKey). Names say what icon-only buttons are.
+            A11y.NameFromTip(mark);
+            A11y.Name(searchTile, "Search apps");
+            KeyboardNavigation.SetIsTabStop(searchTile, false); // the box beside it is the stop; the tile is for the pointer
+            A11y.Name(search, "Search apps");
+            A11y.Help(search, "Type to find an app, then Enter opens it. The down arrow moves into the list.");
+            KeyboardNavigation.SetTabNavigation(content, KeyboardNavigationMode.Cycle);
+            KeyboardNavigation.SetTabNavigation(list, KeyboardNavigationMode.Once);
+            A11y.Name(tidyBtn, "Tidy desktop");
+            A11y.Name(settingsBtn, "Settings");
+            A11y.Name(startBtn, "Start menu");
+            A11y.MakeLive(toastText);
+            announcer = A11y.LiveText();
+            Grid.SetRow(announcer, 2);
+            content.Children.Add(announcer);
+            // The header clock is text the pointer can click; from the keyboard it is a stop of its own and Enter opens the calendar.
+            clock.Focusable = true;
+            clock.FocusVisualStyle = (Style)Ui.Res("Focus");
+            A11y.Help(clock, "Press Enter for the calendar.");
+            clock.KeyDown += (s, e) => { if (e.Key == Key.Enter || e.Key == Key.Space) { e.Handled = true; Ext.Safely("clock click", () => Ext.ClockClick(clock)); } };
+            list.GotKeyboardFocus += OnListFocus;
+            // Tabbing into a folded panel spreads it open: a row's focus mark would otherwise hang off the slim rail. Only Tab
+            // itself: a background redraw handing focus back to a rebuilt row, just after Escape folded the panel, must not.
+            content.GotKeyboardFocus += (s, e) => { if (!isOpen && A11y.FromKeyboard && Keyboard.IsKeyDown(Key.Tab)) SetOpen(true); };
+
             host.AllowDrop = true;
             host.DragOver += DragOverPanel;
             host.DragLeave += (s, e) => { EndDropLight(); PointerInside(false); }; // DragOver straight after stops the close again while still inside
@@ -722,6 +788,7 @@ namespace Slate
            Two rows above Start, Tidy and Settings, shown while the Windows taskbar is hidden (or always, by choice).
            In the slim rail you see the time and the speaker; opened out, the date, a volume slider and the rest. */
         StackPanel statusBox;
+        Button clockBtn;
         TextBlock statusTime, statusDate, volumeGlyph, networkGlyph, batteryText;
         Slider volumeSlider;
         Button networkBtn;
@@ -739,8 +806,9 @@ namespace Slate
             var clockRow = new StackPanel { Orientation = Orientation.Horizontal };
             clockRow.Children.Add(timeTile);
             clockRow.Children.Add(statusDate);
-            var clockBtn = new Button { Style = Ui.Style("Row"), Content = clockRow, ToolTip = "Calendar and notifications" };
+            clockBtn = new Button { Style = Ui.Style("Row"), Content = clockRow, ToolTip = "Calendar and notifications" };
             clockBtn.Click += (s, e) => Ext.Safely("clock click", () => Ext.ClockClick(clockBtn)); // the calendar unit swaps in its own flyout
+            A11y.Help(clockBtn, "Opens the calendar.");
             statusBox.Children.Add(clockBtn);
 
             // row two: speaker (click to mute), volume slider, then network, battery and the tray
@@ -756,6 +824,11 @@ namespace Slate
             var tray = new Button { Style = Ui.Style("IconButton"), Content = Ui.Icon("\uE70E", 13, "Ink2"), ToolTip = "Show the system tray for a few seconds" };
             tray.Click += (s, e) => TaskbarControl.Peek();
             var row = new StackPanel { Orientation = Orientation.Horizontal, Height = 48, Margin = new Thickness(10, 0, 10, 0), Background = Brushes.Transparent };
+            A11y.NameFromTip(mute);
+            A11y.Name(volumeSlider, "Volume");
+            A11y.NameFromTip(networkBtn);
+            A11y.Help(networkBtn, "Opens Windows quick settings.");
+            A11y.NameFromTip(tray);
             row.Children.Add(mute);
             row.Children.Add(volumeSlider);
             row.Children.Add(networkBtn);
@@ -781,6 +854,9 @@ namespace Slate
         public event Action<bool> StatusShownChanged; // the status rows (and so both slots) came into view or left it
         // A menu a feature opens over the panel: while it is up the panel stays open, exactly as for Slate's own menus.
         public void TrackContextMenu(ContextMenu menu) { TrackMenu(menu); }
+        // A full redraw, as after a change to the saved list. Features.Init calls it once every feature is in: the first
+        // drawing came before the smart groups had resolvers and before the user's icon packs were loaded.
+        public void Refresh() { OnState(); }
         // Opens the panel with one group popped out (used by the launcher and the group launch feature).
         public void OpenGroup(string id)
         {
@@ -822,7 +898,7 @@ namespace Slate
             if (want != Visibility.Visible || !IsVisible) return;
             var now = DateTime.Now;
             var time = now.ToString("h:mm");
-            if (statusTime.Text != time) { statusTime.Text = time; statusDate.Text = now.ToString("dddd d MMMM"); }
+            if (statusTime.Text != time) { statusTime.Text = time; statusDate.Text = now.ToString("dddd d MMMM"); A11y.Name(clockBtn, "Calendar, " + statusDate.Text + ", " + now.ToString("h:mm tt")); }
             UpdateVolume();
             if (statusTick % 5 == 0)
             {
@@ -840,7 +916,7 @@ namespace Slate
                     })));
                 }
                 int percent; bool charging;
-                if (Power.Battery(out percent, out charging)) { batteryText.Text = percent + "%" + (charging ? " +" : ""); batteryText.ToolTip = charging ? "Battery, plugged in" : "Battery"; batteryText.Visibility = Visibility.Visible; }
+                if (Power.Battery(out percent, out charging)) { batteryText.Text = percent + "%" + (charging ? " +" : ""); batteryText.ToolTip = charging ? "Battery, plugged in" : "Battery"; A11y.Name(batteryText, "Battery " + percent + "%" + (charging ? ", plugged in" : "")); batteryText.Visibility = Visibility.Visible; }
                 else batteryText.Visibility = Visibility.Collapsed;
             }
             statusTick++;
@@ -953,12 +1029,14 @@ namespace Slate
         {
             folderRows.Remove(OpenFolder);
             folderEdges.Remove(OpenFolder);
+            folderNames.Remove(OpenFolder);
             var place = KbPlace();
+            bool hadFocus = RowHasFocus();
             openPanel.Children.Clear();
             openRows.Clear();
             tipOpen = false; // a tip over a row that is being rebuilt never reports that it closed
             var st = Store.Current.Settings;
-            if (windows.Count == 0 || !st.ShowOpenWindows) { RestoreKb(place); return; }
+            if (windows.Count == 0 || !st.ShowOpenWindows) { RestoreKb(place, hadFocus); return; }
             bool open = flyId == OpenFolder;
             bool anyActive = windows.Any(w => w.Hwnd == lastOther && !w.Minimized);
 
@@ -1016,12 +1094,16 @@ namespace Slate
             TrackMenu(folderMenu);
             folder.ContextMenu = folderMenu;
             WireFolder(folder, OpenFolder, tileEdge);
+            int openCount = windows.Count;
+            folderNames[OpenFolder] = o => A11y.OpenFolderName(openCount, o);
+            A11y.Name(folder, A11y.OpenFolderName(openCount, open));
+            A11y.Help(folder, FolderHelp);
             openPanel.Children.Add(folder);
             openRows.Add(folder);
             // a clear line between what is open and your own groups
             openPanel.Children.Add(new Border { Height = 1, Margin = new Thickness(14, 6, 14, 8), Background = Ui.Brush("LineStrong") });
             ApplyMirror(openPanel);
-            RestoreKb(place); // keep the keyboard's place across a redraw
+            RestoreKb(place, hadFocus); // keep the keyboard's place across a redraw
         }
 
         /* ---- dragging a group to a new place in the panel ---- */
@@ -1683,8 +1765,10 @@ namespace Slate
         {
             int keep = kb; // where the keyboard selection was, so a background redraw does not throw it away
             var keepPlace = KbPlace();
+            bool hadFocus = RowHasFocus(); // a row had the keyboard: its replacement gets it back
             folderRows.Clear();
             folderEdges.Clear();
+            folderNames.Clear();
             openRows.Clear();
             list.Children.Clear();
             rows.Clear();
@@ -1700,6 +1784,7 @@ namespace Slate
                 RenderOpen();
                 var add = new Button { Style = Ui.Style("Row"), Content = Ui.Labelled(TileGlyph(Glyph.Add), "Add apps"), ToolTip = "Add apps" };
                 add.Click += (s, e) => SlateApp.ShowSettings("apps");
+                A11y.Name(add, "Add apps");
                 list.Children.Add(add);
                 var box = new StackPanel { Margin = new Thickness(20, 16, 20, 10) };
                 box.Children.Add(new TextBlock { Text = "A clear desktop starts here.", FontFamily = (FontFamily)Ui.Res("Display"), FontSize = 22, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap, LineHeight = 25 });
@@ -1720,7 +1805,7 @@ namespace Slate
                                .OrderBy(a => a.Name.IndexOf(term, StringComparison.CurrentCultureIgnoreCase)).ToList();
                 foreach (var a in hits) AddRow(a, list);
                 if (hits.Count == 0) list.Children.Add(new TextBlock { Text = "No app matches that.", Foreground = Ui.Brush("Ink3"), Margin = new Thickness(22, 14, 0, 0) });
-                else if (keep >= 0) RestoreKb(keepPlace); else SetKb(0);
+                else if (keep >= 0) RestoreKb(keepPlace, hadFocus); else SetKb(0, true, false);
                 ApplyMirror();
                 return;
             }
@@ -1744,7 +1829,7 @@ namespace Slate
                 blocks.Add(new Block { Group = g, First = (FrameworkElement)list.Children[firstAt], Last = (FrameworkElement)list.Children[firstAt] });
                 // A folder's members are not listed here: they pop out beside the panel as a cluster (see the flyout section).
             }
-            if (keep >= 0) RestoreKb(keepPlace);
+            if (keep >= 0) RestoreKb(keepPlace, hadFocus);
             ApplyMirror();
         }
 
@@ -1828,6 +1913,10 @@ namespace Slate
             var b = new Button { Style = Ui.Style("Row"), Content = grid, ToolTip = g.Name + " (" + members.Count + ")" };
             b.Click += (s, e) => ToggleFlyout(g.Id);
             WireFolder(b, g.Id, (Border)groupTile.Children[0]);
+            int count = members.Count;
+            folderNames[g.Id] = o => A11y.GroupName(g, count, o) + (runningInside.Count > 0 ? ", something inside is running" : "");
+            A11y.Name(b, folderNames[g.Id](open));
+            A11y.Help(b, FolderHelp);
             if (animated != null)
             {
                 b.MouseEnter += (s, e) => animated.Play();
@@ -1861,7 +1950,7 @@ namespace Slate
             // The menu is built as it opens (critique 1): nothing is made for rows nobody right-clicks, and the
             // members a feature sees are the ones in the group now, not at the last redraw.
             var menu = new ContextMenu();
-            b.ContextMenuOpening += (s, e) =>
+            Action fill = () =>
             {
                 menu.Items.Clear();
                 menu.Items.Add(Ui.MenuItem(Glyph.Open, flyId == g.Id ? "Close group" : "Open group", () => { if (flyId == g.Id) CloseFlyout(); else OpenFlyout(g.Id, false); }));
@@ -1877,10 +1966,35 @@ namespace Slate
                 foreach (var h in Ext.GroupMenu.ToList()) Ext.Safely("group menu handler", () => h(menu, g, now));
                 menu.Items.Add(Ui.MenuItem(Glyph.Sliders, "Rename or edit in Settings", () => SlateApp.ShowSettings("apps")));
             };
-            TrackMenu(menu);
-            b.ContextMenu = menu;
+            LazyMenu(b, menu, fill);
             rows.Add(b); // reachable with the arrow keys; Enter opens or closes the group
             return b;
+        }
+
+        // A row's menu, filled as it opens: by a right-click (ContextMenuOpening) or from the keyboard (OpenMenu), which
+        // finds the filler on the menu's Tag. Both get exactly the same entries.
+        void LazyMenu(Button b, ContextMenu menu, Action fill)
+        {
+            b.ContextMenuOpening += (s, e) => fill();
+            menu.Tag = fill;
+            TrackMenu(menu);
+            b.ContextMenu = menu;
+        }
+
+        // The menu key or Shift+F10 on the row or tile the keyboard is on: the menu a right-click gives, placed under it.
+        void OpenMenu(Button b)
+        {
+            var m = b == null ? null : b.ContextMenu;
+            if (m == null || m.IsOpen) return;
+            var fill = m.Tag as Action;
+            if (fill != null) fill();
+            if (m.Items.Count == 0) return;
+            m.PlacementTarget = b;
+            m.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            RoutedEventHandler reset = null;
+            reset = (s, e) => { m.Closed -= reset; m.ClearValue(ContextMenu.PlacementProperty); m.ClearValue(ContextMenu.PlacementTargetProperty); }; // a later right-click opens at the pointer again
+            m.Closed += reset;
+            m.IsOpen = true;
         }
 
         void TrackMenu(ContextMenu menu)
@@ -1891,6 +2005,10 @@ namespace Slate
             {
                 menuOpen = false; lastRegion = Rect.Empty; UpdateRegion();
                 noFlyHoverUntil = DateTime.UtcNow.AddMilliseconds(500);
+                // Opened from the shortcut, then a menu (or the calendar) was up when you clicked away: Deactivated skipped the
+                // unpin because of the menu, and the panel is not deactivated again. Fold it as if the menu had not been there.
+                // Checked once activation has settled, so closing the calendar with Escape (focus back on the panel) keeps it open.
+                if (pinnedByHotkey) Dispatcher.BeginInvoke(new Action(() => { if (pinnedByHotkey && !IsActive && !menuOpen && !host.IsMouseOver && !FlyHot) SetPinned(false); }), DispatcherPriority.ContextIdle);
                 if (host.IsMouseOver || FlyHot) return;
                 if (!pinned) { closeTimer.Interval = TimeSpan.FromMilliseconds(280); closeTimer.Start(); }
                 if (flyId != null) { flyLeave.Stop(); flyLeave.Start(); }
@@ -1924,9 +2042,11 @@ namespace Slate
             if (running) tile.Children.Add(RunningMark(wins.Any(w => w.Hwnd == lastOther && !w.Minimized)));
             b.ToolTip = running && wins.Count > 1 ? app.Name + " (" + wins.Count + " windows)" : app.Name;
             b.Click += (s, e) => { if (running) SwitchTo(wins); else Launch(app, tile); };
+            A11y.Name(b, A11y.RowName(app, running ? wins.Count : 0));
+            A11y.Help(b, running ? "Enter switches to it. The menu key or Shift+F10 shows more." : "Enter opens it. The menu key or Shift+F10 shows more.");
             // Built as it opens (critique 1), from the windows the app has now rather than at the last redraw.
             var menu = new ContextMenu();
-            b.ContextMenuOpening += (s, e) =>
+            Action fill = () =>
             {
                 menu.Items.Clear();
                 List<OpenWindow> now;
@@ -1953,14 +2073,15 @@ namespace Slate
                 menu.Items.Add(Ui.MenuItem(Glyph.Sliders, "Edit in Settings", () => SlateApp.ShowSettings("apps")));
                 menu.Items.Add(Ui.MenuItem(Glyph.Delete, "Remove", () => Organiser.RemoveApp(app), true));
             };
-            TrackMenu(menu);
-            b.ContextMenu = menu;
+            LazyMenu(b, menu, fill);
         }
 
         // The same for one open window (a tile in the Open folder's pop-out).
         void WireWindow(Button b, OpenWindow win)
         {
             b.ToolTip = win.Title;
+            A11y.Name(b, A11y.WindowName(win.Title, win.Minimized, win.Hwnd == lastOther));
+            A11y.Help(b, "Enter brings it to the front, or minimises it when it is already there. The menu key or Shift+F10 shows more.");
             b.Click += (s, e) =>
             {
                 // Like a taskbar button: bring it forward, or tuck it away if it is already the one in front.
@@ -1970,7 +2091,7 @@ namespace Slate
                 if (!pinned) { closeTimer.Interval = TimeSpan.FromMilliseconds(350); closeTimer.Start(); }
             };
             var menu = new ContextMenu();
-            b.ContextMenuOpening += (s, e) =>
+            Action fill = () =>
             {
                 menu.Items.Clear();
                 menu.Items.Add(Ui.MenuItem(Glyph.Open, "Bring to front", () => { OpenWindows.Activate(win.Hwnd); windowsKey = ""; }));
@@ -1978,8 +2099,7 @@ namespace Slate
                 foreach (var h in Ext.WindowMenu.ToList()) Ext.Safely("window menu handler", () => h(menu, win)); // e.g. move to another display
                 menu.Items.Add(Ui.MenuItem(Glyph.Close, "Close window", () => { OpenWindows.Close(win.Hwnd); windowsKey = ""; }, true));
             };
-            TrackMenu(menu);
-            b.ContextMenu = menu;
+            LazyMenu(b, menu, fill);
         }
 
         /* ---- folders pop out ----
@@ -1996,6 +2116,18 @@ namespace Slate
         readonly List<Button> flyCells = new List<Button>();
         readonly Dictionary<string, Button> folderRows = new Dictionary<string, Button>();
         readonly Dictionary<string, Border> folderEdges = new Dictionary<string, Border>();
+        readonly Dictionary<string, Func<bool, string>> folderNames = new Dictionary<string, Func<bool, string>>(); // a folder row's spoken name, open or closed
+        string flyName = "";                        // what the pop-out is called (the group's name, or "Open")
+        const string FolderHelp = "Enter or the right arrow opens it, then the arrow keys walk its tiles. Escape closes it.";
+
+        // Keeps a folder row's spoken name in step with its pop-out.
+        void NameFolder(string id, bool open)
+        {
+            Button row; Func<bool, string> name;
+            if (id != null && folderRows.TryGetValue(id, out row) && folderNames.TryGetValue(id, out name)) A11y.Name(row, name(open));
+        }
+
+        void Announce(string text) { A11y.Announce(announcer, text); }
         readonly DispatcherTimer flyHover = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
         readonly DispatcherTimer flyLeave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(520) };
         readonly DispatcherTimer flyDone = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(430) };
@@ -2120,11 +2252,15 @@ namespace Slate
             if (!isOpen) SetOpen(true);
             flyDone.Stop(); flyLeave.Stop();
             flyByHover = false;
-            if (flyId != id) { LightFolder(flyId, false); flyOpenedAt = DateTime.UtcNow; }
+            if (flyId != id) { LightFolder(flyId, false); NameFolder(flyId, false); flyOpenedAt = DateTime.UtcNow; }
             flyId = id;
             flySel = fromKeyboard ? 0 : -1;
             LightFolder(id, true);
+            NameFolder(id, true);
             SyncFlyout();
+            // From the keyboard the focus stays on the folder's row (the pop-out never takes it), so say what opened and where the arrows are.
+            if (fromKeyboard && flyId == id && flyCells.Count > 0)
+                Announce(flyName + " open, " + flyCells.Count + (flyCells.Count == 1 ? " item. " : " items. ") + AutomationProperties.GetName(flyCells[0]) + ", " + A11y.Of(0, flyCells.Count));
         }
 
         void CloseFlyout()
@@ -2132,6 +2268,7 @@ namespace Slate
             flyHover.Stop(); flyLeave.Stop(); flyDone.Stop();
             if (flyId == null) return;
             LightFolder(flyId, false);
+            NameFolder(flyId, false);
             flyId = null;
             flyByHover = false;
             flyFilledId = null;
@@ -2221,6 +2358,8 @@ namespace Slate
                 };
             }
             LightFolder(flyId, true);
+            flyName = flyId == OpenFolder ? "Open windows" : name;
+            AutomationProperties.SetName(fly, flyName);
             flyCells.Clear();
             flyCells.AddRange(cells);
             if (flySel >= flyCells.Count) flySel = flyCells.Count - 1;
@@ -2265,20 +2404,19 @@ namespace Slate
         }
 
         // Arrow keys inside the pop-out. Stepping off its sidebar-facing edge goes back to the list.
+        // The tiles cannot take focus (the pop-out never activates), so each step is spoken through the panel's live region.
         void MoveFly(Key key)
         {
-            int n = flyCells.Count, cols = Math.Max(1, fly.Columns);
+            int n = flyCells.Count;
             if (n == 0) return;
-            int i = flySel;
-            if (i < 0) i = 0;
-            else if (key == Key.Right) { if (flyOnLeft && i % cols == cols - 1) { CloseFlyout(); return; } if (i < n - 1) i++; }
-            else if (key == Key.Left) { if (!flyOnLeft && i % cols == 0) { CloseFlyout(); return; } if (i > 0) i--; }
-            else if (key == Key.Down) { if (i + cols < n) i += cols; else if (i / cols < (n - 1) / cols) i = n - 1; }
-            else if (key == Key.Up) { if (i - cols >= 0) i -= cols; }
+            bool leave;
+            int i = A11y.GridStep(flySel, n, fly.Columns, key, flyOnLeft, out leave);
+            if (leave) { var name = flyName; CloseFlyout(); Announce(name + " closed"); return; }
             foreach (var c in flyCells) c.Tag = null;
             flySel = i;
             flyCells[i].Tag = "kb";
             flyCells[i].BringIntoView();
+            Announce(AutomationProperties.GetName(flyCells[i]) + ", " + A11y.Of(i, n));
         }
 
         // For pictures taken in test mode.
@@ -2313,6 +2451,8 @@ namespace Slate
             toastText.Text = message;
             toast.BorderBrush = Ui.Brush(error ? "Danger" : "LineStrong");
             toast.Visibility = Visibility.Visible;
+            A11y.MakeLive(toastText, error); // an error interrupts the screen reader; a note waits its turn
+            A11y.Raise(toastText);
             toastTimer.Stop();
             toastTimer.Interval = TimeSpan.FromSeconds(error ? 5.5 : 2.8);
             toastTimer.Start();
@@ -2343,17 +2483,21 @@ namespace Slate
             return kb < openCount ? Tuple.Create(true, kb) : Tuple.Create(false, kb - openCount);
         }
 
-        void RestoreKb(Tuple<bool, int> place)
+        void RestoreKb(Tuple<bool, int> place, bool focus = false)
         {
             if (place == null) return;
             int openCount = openPanel.Parent != null ? openRows.Count : 0;
             int total = Nav().Count;
             if (total == 0) { kb = -1; return; }
             int target = place.Item1 ? Math.Min(place.Item2, Math.Max(0, openCount - 1)) : openCount + Math.Min(place.Item2, Math.Max(0, rows.Count - 1));
-            SetKb(Math.Min(target, total - 1), false); // a background redraw must not scroll the list
+            SetKb(Math.Min(target, total - 1), false, focus); // a background redraw must not scroll the list
         }
 
-        void SetKb(int i, bool reveal = true)
+        // The keyboard's place: highlighted (Tag "kb"), and with focus also given the real keyboard focus, so a screen reader
+        // follows it and the menu key works. Focus moves only in a panel that already has the keyboard (opened with the
+        // shortcut, or clicked into), and only when asked: a highlight that follows typing in the search box leaves the
+        // focus in the box.
+        void SetKb(int i, bool reveal = true, bool focus = false)
         {
             var nav = Nav();
             foreach (var r in nav) r.Tag = null;
@@ -2361,39 +2505,100 @@ namespace Slate
             kb = (i + nav.Count) % nav.Count;
             nav[kb].Tag = "kb";
             if (reveal) nav[kb].BringIntoView();
+            if (focus && IsActive && !nav[kb].IsKeyboardFocused) nav[kb].Focus();
         }
+
+        // True when one of the list's rows has the keyboard (checked before a redraw throws the rows away).
+        bool RowHasFocus()
+        {
+            var b = Keyboard.FocusedElement as Button;
+            return b != null && IsActive && isOpen && (rows.Contains(b) || openRows.Contains(b)); // a folded panel gives no row the focus back
+        }
+
+        // Tab (or a click) landed on a row: from the keyboard, that row becomes the keyboard's place.
+        void OnListFocus(object sender, KeyboardFocusChangedEventArgs e)
+        {
+            if (!A11y.FromKeyboard) return;
+            int i = Nav().IndexOf(e.NewFocus as Button);
+            if (i >= 0 && i != kb) SetKb(i, true, false);
+        }
+
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
 
         void OnKey(object sender, KeyEventArgs e)
         {
+            var nav = Nav();
+            var focused = Keyboard.FocusedElement;
+            bool inSearch = search.IsKeyboardFocused;
+            bool onRow = focused is Button && nav.Contains((Button)focused);
+            // The list's keys work from the search box, a row, or nowhere in particular. The status rows and the footer keep
+            // their own (the volume slider's arrows, Enter on a footer button).
+            bool listKeys = inSearch || onRow || focused == null || focused == this;
+            bool menuKey = A11y.IsMenuKey(e.Key, e.SystemKey, Keyboard.Modifiers);
+
             // While a folder is popped out the arrow keys belong to its tiles; Escape puts it away and returns to the list.
             if (flyId != null && fly != null && fly.IsVisible)
             {
-                if (e.Key == Key.Escape) { CloseFlyout(); e.Handled = true; return; }
-                bool arrow = e.Key == Key.Left || e.Key == Key.Right || e.Key == Key.Up || e.Key == Key.Down;
-                // Up and Down keep walking the list until you step into the pop-out with the arrow that points at it.
-                if (arrow && (flySel >= 0 || e.Key == (flyOnLeft ? Key.Left : Key.Right))) { MoveFly(e.Key); e.Handled = true; return; }
-                if (e.Key == Key.Enter && flySel >= 0 && flySel < flyCells.Count)
+                if (e.Key == Key.Escape) { var name = flyName; CloseFlyout(); Announce(name + " closed"); e.Handled = true; return; }
+                if (listKeys)
                 {
-                    flyCells[flySel].RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-                    e.Handled = true;
-                    return;
+                    bool arrow = e.Key == Key.Left || e.Key == Key.Right || e.Key == Key.Up || e.Key == Key.Down;
+                    // Up and Down keep walking the list until you step into the pop-out with the arrow that points at it.
+                    if (arrow && (flySel >= 0 || e.Key == (flyOnLeft ? Key.Left : Key.Right))) { MoveFly(e.Key); e.Handled = true; return; }
+                    if ((e.Key == Key.Home || e.Key == Key.End) && flySel >= 0) { MoveFly(e.Key); e.Handled = true; return; }
+                    if ((e.Key == Key.Enter || (e.Key == Key.Space && !inSearch)) && flySel >= 0 && flySel < flyCells.Count)
+                    {
+                        flyCells[flySel].RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                        e.Handled = true;
+                        return;
+                    }
+                    if (menuKey && flySel >= 0 && flySel < flyCells.Count) { OpenMenu(flyCells[flySel]); e.Handled = true; return; }
                 }
+            }
+            if (menuKey)
+            {
+                // The menu a right-click gives, for the row the keyboard is on (also while the focus is still in the search box).
+                if (listKeys && kb >= 0 && kb < nav.Count) { nav[kb].Focus(); OpenMenu(nav[kb]); e.Handled = true; }
+                return;
             }
             if (e.Key == Key.Escape)
             {
                 if (search.Text.Length > 0) search.Text = "";
-                else { SetPinned(false); SetOpen(false); Unroll(false); }
+                else
+                {
+                    bool hadKeyboard = IsActive;
+                    SetPinned(false); SetOpen(false); Unroll(false);
+                    // Hand the keyboard back to the window you were in, rather than leaving it with a folded panel.
+                    if (hadKeyboard && lastOther != IntPtr.Zero && IsWindow(lastOther) && !IsIconic(lastOther)) OpenWindows.Activate(lastOther);
+                    else if (hadKeyboard) Keyboard.ClearFocus(); // nowhere to go back to: at least no row in the folded rail keeps the keyboard
+                }
                 e.Handled = true;
             }
-            else if (e.Key == Key.Down) { SetKb(kb + 1); e.Handled = true; }
-            else if (e.Key == Key.Up) { SetKb(kb < 0 ? Nav().Count - 1 : kb - 1); e.Handled = true; }
-            else if (e.Key == Key.Enter && kb >= 0 && kb < Nav().Count)
+            else if (listKeys && (e.Key == Key.Down || e.Key == Key.Up)) { SetKb(A11y.ListStep(kb, nav.Count, e.Key), true, true); e.Handled = true; }
+            else if (onRow && (e.Key == Key.Home || e.Key == Key.End)) { SetKb(A11y.ListStep(kb, nav.Count, e.Key), true, true); e.Handled = true; }
+            else if (onRow && e.Key == (PopsLeft ? Key.Left : Key.Right) && folderRows.ContainsValue((Button)focused))
             {
-                var target = Nav()[kb];
+                // The arrow that points at the pop-out opens a folder, like Enter.
+                var folderId = folderRows.First(p => p.Value == focused).Key;
+                if (flyId != folderId) OpenFlyout(folderId, true);
+                e.Handled = true;
+            }
+            else if (listKeys && (e.Key == Key.Enter || (e.Key == Key.Space && onRow)) && kb >= 0 && kb < nav.Count)
+            {
+                var target = nav[kb];
                 var folderId = folderRows.Where(p => p.Value == target).Select(p => p.Key).FirstOrDefault();
                 // Enter on a folder pops it out with the first tile already selected, ready for the arrow keys.
-                if (folderId != null) { if (flyId == folderId) CloseFlyout(); else OpenFlyout(folderId, true); }
+                if (folderId != null) { if (flyId == folderId) { CloseFlyout(); Announce(flyName + " closed"); } else OpenFlyout(folderId, true); }
                 else target.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                e.Handled = true;
+            }
+            else if (onRow && e.Key == Key.Back && search.Text.Length > 0)
+            {
+                // Back to the search box, taking the last letter with it, as if the typing had never left it.
+                search.Focus();
+                search.Text = search.Text.Substring(0, search.Text.Length - 1);
+                search.CaretIndex = search.Text.Length;
                 e.Handled = true;
             }
             else if (isOpen && !search.IsKeyboardFocused && Keyboard.Modifiers == ModifierKeys.None

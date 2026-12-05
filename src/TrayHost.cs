@@ -93,7 +93,7 @@ namespace Slate
         const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIM_SETVERSION = 4;
         const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4, NIF_STATE = 0x8, NIF_GUID = 0x20;
         const uint WM_COPYDATA = 0x4A, WM_ACTIVATEAPP = 0x1C, WM_COMMAND = 0x111, WM_USER = 0x400, WM_WINDOWPOSCHANGED = 0x47;
-        const uint NIN_SELECT = 0x400, NIN_POPUPOPEN = 0x406, NIN_POPUPCLOSE = 0x407, WM_CONTEXTMENU = 0x7B;
+        const uint NIN_SELECT = 0x400, NIN_KEYSELECT = 0x401, NIN_POPUPOPEN = 0x406, NIN_POPUPCLOSE = 0x407, WM_CONTEXTMENU = 0x7B;
         const int SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
         static readonly IntPtr HWND_TOPMOST = new IntPtr(-1), HWND_BOTTOM = new IntPtr(1), HWND_BROADCAST = new IntPtr(0xFFFF);
         static readonly uint OwnPid = (uint)Process.GetCurrentProcess().Id;
@@ -193,17 +193,32 @@ namespace Slate
                 rowAdded = true;
                 Ext.AddSettingsRow("prefs", 130, w => SettingsWindow.SetRow(null, "Tray icons in the panel (experimental)",
                     "Other apps' tray icons show under the clock, whenever the clock shows. Windows keeps its own network, volume and battery icons to itself, and the tray button still brings up the full tray."
-                    + (Store.Current.Settings.TrayIcons && !Active ? " Not available on this PC right now." : ""),
+                    + (Store.Current.Settings.TrayIcons && ClockInPanel() && !Active ? " Not available on this PC right now." : ""),
                     SettingsWindow.Switch(Store.Current.Settings.TrayIcons, v => w.SaveSettings(x => x.TrayIcons = v))));
             }
+            // The host runs only while the icons can be seen, so start and stop it as the status rows come and go.
+            var sb = SlateApp.Sidebar;
+            if (sb != null && onStatusFollow == null) { onStatusFollow = shown => Apply(Store.Current.Settings.TrayIcons); sb.StatusShownChanged += onStatusFollow; }
             Apply(Store.Current.Settings.TrayIcons);
         }
 
-        public static void Shutdown() { Stop(); }
+        static Action<bool> onStatusFollow;
+
+        // The status rows (and so the strip) show only with the taskbar hidden or the clock kept in the panel. While they
+        // cannot show, the host stays off: first in line for every app's tray calls, it would make each of them wait on Slate for nothing.
+        static bool ClockInPanel() { var st = Store.Current.Settings; return st.HideTaskbar || st.ShowStatusAlways; }
+
+        public static void Shutdown()
+        {
+            var sb = SlateApp.Sidebar;
+            if (sb != null && onStatusFollow != null) sb.StatusShownChanged -= onStatusFollow; // nothing may start the host again on the way out
+            onStatusFollow = null;
+            Stop();
+        }
 
         public static void Apply(bool on)
         {
-            if (Paths.TestMode || !on) { Stop(); return; }
+            if (Paths.TestMode || !on || !ClockInPanel()) { Stop(); return; }
             if (Active) return;
             uiDisp = Dispatcher.CurrentDispatcher;
             string why = Start();
@@ -588,12 +603,33 @@ namespace Slate
         static Button MakeButton(string key)
         {
             // 20 DIPs: tray pictures are drawn for 16, so 24 would blur most of them.
-            var img = new Image { Width = 20, Height = 20, Stretch = Stretch.Uniform };
+            var img = new Image { Width = 20, Height = 20, Stretch = Stretch.Uniform, FlowDirection = FlowDirection.LeftToRight }; // WPF flips an Image under a mirrored (right-edge) panel
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
             var g = new Grid();
             g.Children.Add(img);
             g.Children.Add(Ui.Icon("", 14, "Ink2")); // until the app sends a picture
-            var b = new Button { Style = Ui.Style("IconButton"), Content = g, Focusable = false, Tag = key };
+            var b = new Button { Style = Ui.Style("IconButton"), Content = g, Tag = key };
+            // Reachable from the keyboard: the spoken name is the icon's own tooltip, Enter or Space is its click and the
+            // menu key its right-click, sent the way the icon's version expects keyboard use (NIN_KEYSELECT, WM_CONTEXTMENU),
+            // aimed at the button's middle rather than wherever the pointer happens to be.
+            A11y.NameFromTip(b);
+            A11y.Help(b, "Notification area icon. Enter opens it, the menu key opens its menu.");
+            b.Focusable = true;
+            b.PreviewKeyDown += (s, e) =>
+            {
+                bool select = e.Key == Key.Enter || e.Key == Key.Space;
+                bool menu = A11y.IsMenuKey(e.Key, e.SystemKey, Keyboard.Modifiers);
+                if (!select && !menu) return;
+                e.Handled = true;
+                Remember(b, key);
+                var ic = Icons.FirstOrDefault(i => i.Key == key);
+                if (ic == null) return;
+                POINT mid;
+                try { var c = b.PointToScreen(new Point(b.ActualWidth / 2, b.ActualHeight / 2)); mid = new POINT { X = (int)c.X, Y = (int)c.Y }; }
+                catch { GetCursorPos(out mid); }
+                if (select) { if (ic.Version >= 3) Send(key, NIN_KEYSELECT, false, mid); else { Send(key, 0x201, false, mid); Send(key, 0x202, false, mid); } }
+                else { if (ic.Version >= 3) Send(key, WM_CONTEXTMENU, false, mid); else { Send(key, 0x204, false, mid); Send(key, 0x205, false, mid); } }
+            };
             b.MouseEnter += (s, e) => { Remember(b, key); Send(key, 0x200, true); }; // WM_MOUSEMOVE (+ NIN_POPUPOPEN)
             b.MouseLeave += (s, e) => Send(key, NIN_POPUPCLOSE, false);
             b.PreviewMouseDown += (s, e) =>
@@ -631,7 +667,9 @@ namespace Slate
         }
 
         // One mouse message to the icon's app, then what its version expects after it.
-        static void Send(string key, uint msg, bool hover)
+        static void Send(string key, uint msg, bool hover) { Send(key, msg, hover, null); }
+
+        static void Send(string key, uint msg, bool hover, POINT? at)
         {
             var ic = Icons.FirstOrDefault(i => i.Key == key);
             if (ic == null) return;
@@ -644,8 +682,8 @@ namespace Slate
             if (ic.CallbackMessage == 0) return; // the app asked for no messages
             if (msg == NIN_POPUPCLOSE && ic.Version <= 3) return;
             POINT p;
-            GetCursorPos(out p);
-            if (msg == 0x201 || msg == 0x203 || msg == 0x204 || msg == 0x207)
+            if (at.HasValue) p = at.Value; else GetCursorPos(out p);
+            if (msg == 0x201 || msg == 0x203 || msg == 0x204 || msg == 0x207 || msg == NIN_KEYSELECT || (msg == WM_CONTEXTMENU && at.HasValue))
             {
                 uint pid;
                 GetWindowThreadProcessId(ic.Owner, out pid);

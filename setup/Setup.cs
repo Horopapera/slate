@@ -8,6 +8,7 @@
 //
 // Options: /quiet (no window)  /autostart or /noautostart (default: leave as it is)  /norun (do not start Slate after)
 //          /dir <folder> /test (copy the program only, for checking the installer itself)
+//          /fromupdate (with /quiet, from Slate's "Update now": a failure is shown, and Slate is started again)
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -22,14 +23,15 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Slate Setup")]
 [assembly: AssemblyProduct("Slate")]
-[assembly: AssemblyVersion("0.3.0.0")]
-[assembly: AssemblyFileVersion("0.3.0.0")]
+[assembly: AssemblyVersion("0.4.0.0")] // the same number as src\Program.cs
+[assembly: AssemblyFileVersion("0.4.0.0")]
 
 namespace SlateSetup
 {
     public static class Program
     {
-        const string Version = "0.3.0";
+        // Read from the attribute above, so the Uninstall entry and the window can never disagree with it.
+        static readonly string Version = typeof(Program).Assembly.GetName().Version.ToString(3);
         const string QuitEventName = "Slate.Launcher.Quit";
         const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Slate";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -160,6 +162,19 @@ namespace SlateSetup
                 catch (Exception ex)
                 {
                     try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "SlateSetup.log"), DateTime.Now.ToString("s") + " " + ex + Environment.NewLine); } catch { }
+                    // Started by Slate's own "Update now", which quit Slate (or was stopped above): nobody else would bring it
+                    // back or say why it went. Start whichever copy is in place (the old one if the swap failed) and say so.
+                    if (args.Contains("/fromupdate", StringComparer.OrdinalIgnoreCase) && !test)
+                    {
+                        bool back = false;
+                        try
+                        {
+                            var exe = Path.Combine(dir, "Slate.exe");
+                            if (Process.GetProcessesByName("Slate").Length == 0 && File.Exists(exe)) { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = dir }); back = true; }
+                        }
+                        catch { }
+                        try { MessageBox.Show("Slate could not be updated.\n\n" + ex.Message + (back ? "\n\nSlate has been started again." : ""), "Slate Setup", MessageBoxButton.OK, MessageBoxImage.Warning); } catch { }
+                    }
                     return 1;
                 }
             }

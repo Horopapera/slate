@@ -219,6 +219,31 @@ namespace Slate
             if (Paths.TestMode) return;
             try { Available = Evaluate(LoadState()); } catch (Exception ex) { Log.Write("update.json unreadable: " + ex.Message); }
             Apply(Store.Current.Settings.CheckForUpdates);
+            var dir = Path.Combine(Paths.DataDir, "update");
+            Task.Run(() => CleanUp(dir));
+        }
+
+        // Installers already used (this version or older) and broken-off downloads, each the size of all of Slate,
+        // would otherwise pile up in the update folder for good. A newer installer that was never run is kept.
+        static void CleanUp(string dir)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) return;
+                foreach (var f in Directory.GetFiles(dir))
+                    if (Leftover(Path.GetFileName(f), Running)) { try { File.Delete(f); } catch (Exception ex) { Log.Write("update folder: " + Path.GetFileName(f) + " not removed: " + ex.Message); } }
+            }
+            catch (Exception ex) { Log.Write("update folder not tidied: " + ex.Message); }
+        }
+
+        // Pure: whether a file in the update folder can go. Only Slate's own names are ever touched.
+        public static bool Leftover(string name, Version running)
+        {
+            if (string.IsNullOrEmpty(name) || running == null) return false;
+            if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)) return name.StartsWith("SlateSetup-", StringComparison.OrdinalIgnoreCase);
+            if (!name.StartsWith("SlateSetup-", StringComparison.OrdinalIgnoreCase) || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            Version v;
+            return Version.TryParse(name.Substring(11, name.Length - 15), out v) && !IsNewer(v, running);
         }
 
         // The one timer exists only while checking is on.
@@ -396,7 +421,7 @@ namespace Slate
                     if (file == null) { Say(problem ?? "The update could not be installed.", true); return; }
                     try
                     {
-                        Process.Start(file, "/quiet"); // the installer stops this Slate politely and starts the new one
+                        Process.Start(file, "/quiet /fromupdate"); // the installer stops this Slate politely and starts the new one (or, if it fails, says so and starts this one again)
                         SlateApp.Quit();
                     }
                     catch (Exception ex) { Log.Write("installer not started: " + ex.Message); Say("Slate could not start the installer.", true); }
@@ -428,27 +453,31 @@ namespace Slate
             var file = Path.Combine(dir, "SlateSetup-" + safeVer + ".exe");
             var part = file + ".part";
             string actual;
-            using (var resp = (HttpWebResponse)Plain(r.AssetUrl).GetResponse())
+            try
             {
-                // Redirects have been followed: the file must still come from GitHub, before a byte of it is kept.
-                if (!UrlAllowed(resp.ResponseUri.AbsoluteUri)) { problem = "The update was refused: the download was redirected away from GitHub."; return null; }
-                if (resp.ContentLength > MaxInstaller) { problem = "The update was refused: the download is larger than expected."; return null; }
-                using (var sha = SHA256.Create())
-                using (var src = resp.GetResponseStream())
-                using (var dst = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var resp = (HttpWebResponse)Plain(r.AssetUrl).GetResponse())
                 {
-                    var buf = new byte[81920]; long total = 0; int n;
-                    while ((n = src.Read(buf, 0, buf.Length)) > 0)
+                    // Redirects have been followed: the file must still come from GitHub, before a byte of it is kept.
+                    if (!UrlAllowed(resp.ResponseUri.AbsoluteUri)) { problem = "The update was refused: the download was redirected away from GitHub."; return null; }
+                    if (resp.ContentLength > MaxInstaller) { problem = "The update was refused: the download is larger than expected."; return null; }
+                    using (var sha = SHA256.Create())
+                    using (var src = resp.GetResponseStream())
+                    using (var dst = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None))
                     {
-                        total += n;
-                        if (total > MaxInstaller) { dst.Close(); try { File.Delete(part); } catch { } problem = "The update was refused: the download is larger than expected."; return null; }
-                        sha.TransformBlock(buf, 0, n, null, 0);
-                        dst.Write(buf, 0, n);
+                        var buf = new byte[81920]; long total = 0; int n;
+                        while ((n = src.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            total += n;
+                            if (total > MaxInstaller) { dst.Close(); try { File.Delete(part); } catch { } problem = "The update was refused: the download is larger than expected."; return null; }
+                            sha.TransformBlock(buf, 0, n, null, 0);
+                            dst.Write(buf, 0, n);
+                        }
+                        sha.TransformFinalBlock(buf, 0, 0);
+                        actual = string.Concat(sha.Hash.Select(b => b.ToString("x2")));
                     }
-                    sha.TransformFinalBlock(buf, 0, 0);
-                    actual = string.Concat(sha.Hash.Select(b => b.ToString("x2")));
                 }
             }
+            catch { try { File.Delete(part); } catch { } throw; } // a download cut off half way (network gone, read timeout) leaves nothing behind
             if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
             {
                 try { File.Delete(part); } catch { }
@@ -513,6 +542,10 @@ namespace Slate
                 frame.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) { try { DragMove(); } catch { } } };
                 Content = frame;
                 KeyDown += (s, e) => { if (e.Key == Key.Escape) Close(Choice.Cancel); };
+                // Opens with the keyboard on the first choice (otherwise nothing has focus and Tab starts nowhere), and a
+                // screen reader names the dialog by its heading.
+                System.Windows.Automation.AutomationProperties.SetName(this, "Slate " + r.Version + " is available");
+                Loaded += (s, e) => { var first = buttons.Children.OfType<Button>().FirstOrDefault(); if (first != null) first.Focus(); };
             }
 
             void Close(Choice c) { Result = c; Close(); }
@@ -572,6 +605,14 @@ namespace Slate
             check(Show(new Version(0, 4, 0, 0)) == "0.4.0" && Show(new Version(1, 2, 3, 4)) == "1.2.3.4", "update check: versions display without a zero fourth part");
 
             check(IsNewer(new Version(0, 4, 0, 0), new Version(0, 3, 0, 0)) && !IsNewer(new Version(0, 3, 0, 0), new Version(0, 3, 0, 0)) && !IsNewer(new Version(0, 2, 9, 0), new Version(0, 3, 0, 0)) && !IsNewer(null, new Version(0, 3, 0, 0)), "update check: IsNewer compares versions");
+            var v4 = new Version(0, 4, 0, 0);
+            check(Leftover("SlateSetup-0.4.0.exe", v4) && Leftover("SlateSetup-0.3.0.exe", v4) && !Leftover("SlateSetup-0.4.1.exe", v4) && Leftover("SlateSetup-0.5.0.exe.part", v4)
+                && !Leftover("SlateSetup-.exe", v4) && !Leftover("notes.txt", v4) && !Leftover("other.part", v4) && !Leftover("SlateSetup-x.exe", v4),
+                "update folder: used installers and broken-off downloads go, a newer installer and anything not Slate's stay");
+            // In a development build the installer's source sits beside bin: its version must be this one, or the Uninstall
+            // entry and the update check would disagree about which Slate is installed.
+            var setupSrc = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "..", "setup", "Setup.cs");
+            if (File.Exists(setupSrc)) check(File.ReadAllText(setupSrc).Contains("AssemblyVersion(\"" + Running + "\")"), "the installer carries the same version as Slate (" + Running + ")");
 
             var now = new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc);
             check(!IsDue(now.AddHours(-23), now), "update check: not due after 23 hours");

@@ -159,6 +159,10 @@ namespace Slate
         [StructLayout(LayoutKind.Sequential)] struct WINDOWPLACEMENT { public int length, flags, showCmd; public POINT min, max; public RECT normal; }
         [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr hwnd, ref WINDOWPLACEMENT wp);
         [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr hwnd, ref WINDOWPLACEMENT wp);
+        [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr hwnd);
+
+        // A window whose app has not answered messages for a while. Calls that wait on its thread are skipped for it.
+        public static bool Hung(IntPtr hwnd) { try { return hwnd != IntPtr.Zero && IsHungAppWindow(hwnd); } catch { return false; } }
 
         public static bool Get(IntPtr hwnd, out WindowSpot spot)
         {
@@ -193,7 +197,9 @@ namespace Slate
                 {
                     var wp = new WINDOWPLACEMENT { length = Marshal.SizeOf(typeof(WINDOWPLACEMENT)) };
                     if (!GetWindowPlacement(hwnd, ref wp)) return false;
-                    wp.flags = 0;
+                    // WPF_ASYNCWINDOWPLACEMENT: posted to the window's own thread, so an app still busy starting (or hung)
+                    // cannot hold up Slate's UI thread, and with it the panel and the Alt+Tab hook. Nothing after this waits on the result.
+                    wp.flags = 0x4;
                     wp.showCmd = spot.ShowCmd == 0 ? 1 : spot.ShowCmd;
                     wp.normal = new RECT { L = spot.Left, T = spot.Top, R = spot.Right, B = spot.Bottom };
                     return SetWindowPlacement(hwnd, ref wp);

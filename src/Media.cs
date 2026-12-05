@@ -55,7 +55,7 @@ namespace Slate
             sb.StatusShownChanged += OnStatus;
             Ext.SettingsChanged.Add(OnSettings);
             Ext.AddSettingsRow("prefs", 120, w => SettingsWindow.SetRow(null, "Media controls",
-                "While something is playing, the panel shows its title and cover with previous, play and next buttons.",
+                "While something is playing, the panel shows its title and cover with previous, play and next buttons, under the clock, whenever the clock shows in the panel.",
                 SettingsWindow.Switch(Store.Current.Settings.MediaControls, v => w.SaveSettings(x => x.MediaControls = v))));
             Evaluate();
         }
@@ -173,6 +173,7 @@ namespace Slate
             artGlyph.Visibility = i.Art == null ? Visibility.Visible : Visibility.Collapsed;
             string cap = Caption(i.Title, i.Artist);
             artBtn.ToolTip = cap.Length > 0 ? cap : "Play or pause";
+            A11y.Name(artBtn, cap.Length > 0 ? "Play or pause, " + cap : "Play or pause");
             prevBtn.IsEnabled = i.CanPrev;
             nextBtn.IsEnabled = i.CanNext;
             playBtn.IsEnabled = i.CanToggle;
@@ -212,6 +213,9 @@ namespace Slate
             nextBtn = Mini("", "Next track", () => Send(0xB0, l => l.Skip(true)));
             buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, FlowDirection = FlowDirection.LeftToRight };
             buttons.Children.Add(prevBtn); buttons.Children.Add(playBtn); buttons.Children.Add(nextBtn);
+            // Icon-only buttons: their spoken name follows the tooltip, which already tracks Play and Pause.
+            A11y.NameFromTip(prevBtn); A11y.NameFromTip(playBtn); A11y.NameFromTip(nextBtn);
+            A11y.Name(artBtn, "Play or pause");
 
             row = new Grid { Height = 48, Margin = new Thickness(10, 0, 10, 0), Background = Brushes.Transparent, Visibility = Visibility.Collapsed };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -327,7 +331,7 @@ namespace Slate
                     var c = pb.Controls;
                     if (c != null) { i.CanPrev = c.IsPreviousEnabled; i.CanNext = c.IsNextEnabled; i.CanToggle = c.IsPlayPauseToggleEnabled || c.IsPlayEnabled || c.IsPauseEnabled; }
                 }
-                var props = Run(s.TryGetMediaPropertiesAsync()).Result; // called on a pool thread, never the UI thread
+                var props = Within(Run(s.TryGetMediaPropertiesAsync()), 5000); // called on a pool thread, never the UI thread
                 if (props != null)
                 {
                     i.Title = (props.Title ?? "").Trim();
@@ -343,7 +347,13 @@ namespace Slate
             static ImageSource Thumbnail(global::Windows.Storage.Streams.IRandomAccessStreamReference r)
             {
                 if (r == null) return null;
-                var stream = Run(r.OpenReadAsync()).Result;
+                var open = Run(r.OpenReadAsync());
+                if (!open.Wait(3000))
+                {
+                    open.ContinueWith(t => { if (t.Status == TaskStatus.RanToCompletion) ((IDisposable)t.Result).Dispose(); }); // a late stream is let go
+                    throw new TimeoutException("the cover did not arrive");
+                }
+                var stream = open.Result;
                 try
                 {
                     ulong size = stream.Size;
@@ -351,7 +361,7 @@ namespace Slate
                     var reader = new global::Windows.Storage.Streams.DataReader(stream);
                     try
                     {
-                        uint got = Run(reader.LoadAsync((uint)size)).Result;
+                        uint got = Within(Run(reader.LoadAsync((uint)size)), 3000);
                         var bytes = new byte[got];
                         reader.ReadBytes(bytes);
                         return Decode(bytes);
@@ -359,6 +369,15 @@ namespace Slate
                     finally { ((IDisposable)reader).Dispose(); }
                 }
                 finally { ((IDisposable)stream).Dispose(); }
+            }
+
+            /* Every wait in a read is bounded. A player whose session never answers would otherwise keep the read going for
+               good: Refresh allows one read at a time, so the media row would stay frozen on old content and a pool thread
+               would be lost. A timeout fails the read; its continuation still runs, and the next change reads again. */
+            public static T Within<T>(Task<T> t, int ms)
+            {
+                if (!t.Wait(ms)) throw new TimeoutException("the media session did not answer within " + ms + " ms");
+                return t.Result;
             }
 
             public void Toggle() { var s = Session; if (s != null) Run(s.TryTogglePlayPauseAsync()).Wait(5000); }
@@ -399,6 +418,9 @@ namespace Slate
         {
             check(Caption("", "x") == "x" && Caption("t", "") == "t" && Caption("  Song ", " Band ") == "Song, Band" && Caption(null, null) == "", "media caption joins title and artist, either may be empty");
             check(Caption(new string('a', 100), "b").Length == 80 && Caption("x", new string('b', 200)).Length <= 80, "media caption is cut at 80 characters");
+            bool timedOut = false;
+            try { Link.Within(new TaskCompletionSource<int>().Task, 50); } catch (TimeoutException) { timedOut = true; }
+            check(timedOut && Link.Within(Task.FromResult(7), 50) == 7, "media read: a session that never answers times out instead of holding the read for good");
             Evaluate();
             check(!running && link == null, "media does nothing in test mode");
         }

@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -74,8 +75,8 @@ namespace Slate
         readonly TextBox box;
         readonly StackPanel list;
         readonly ScrollViewer scroll;
-        readonly TextBlock empty;
-        readonly TextBlock hint;                            // filled in by Summon, once the shortcut that called the list is known
+        readonly TextBlock empty, announcer;
+        readonly TextBlock hint;                           // filled in by Summon, once the shortcut that called the list is known
         readonly List<Button> rows = new List<Button>();
         List<OpenWindow> all = new List<OpenWindow>();
         List<OpenWindow> shown = new List<OpenWindow>();
@@ -113,6 +114,13 @@ namespace Slate
             stack.Children.Add(scroll);
             stack.Children.Add(empty);
             stack.Children.Add(hint);
+            // The keyboard stays in the box while the arrows move the highlight, so the highlighted window is spoken
+            // through a hidden live line ("Inbox, Outlook, 2 of 7").
+            announcer = A11y.LiveText();
+            stack.Children.Add(announcer);
+            AutomationProperties.SetName(box, "Switch to a window");
+            A11y.Help(box, "Type to filter. Up and Down move, Enter switches, Escape goes back.");
+            AutomationProperties.SetName(list, "Open windows");
             var rim = new LinearGradientBrush(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), 60);
             panel = new Border { CornerRadius = new CornerRadius(22), BorderBrush = rim, BorderThickness = new Thickness(1.2), Margin = new Thickness(Edge), Child = stack,
                 Background = new SolidColorBrush(Color.FromArgb(0xF2, 0x14, 0x17, 0x22)) }; // solid until the real glass is in place
@@ -255,8 +263,10 @@ namespace Slate
                 if (!icons.TryGetValue(w.Hwnd, out icon)) icons[w.Hwnd] = icon = OpenWindows.IconFor(w);
                 var tile = Ui.AppTile(icon, w.Title);
                 if (w.Minimized) tile.Opacity = 0.55;
-                var b = new Button { Style = Ui.Style("Row"), Content = Ui.Labelled(tile, w.Title), ToolTip = w.Title };
+                var b = new Button { Style = Ui.Style("Row"), Content = Ui.Labelled(tile, w.Title), ToolTip = w.Title, IsTabStop = false }; // Tab steps the highlight, never into the rows
                 b.Click += (s, e) => Go(win);
+                var appName = AppNameOf(w);
+                AutomationProperties.SetName(b, A11y.WindowName(w.Title, w.Minimized, w.Hwnd == previous) + (appName.Length > 0 ? ", " + appName : ""));
                 rows.Add(b);
                 list.Children.Add(b);
             }
@@ -269,6 +279,7 @@ namespace Slate
             foreach (var r in rows) r.Tag = null;
             selected = rows.Count == 0 ? -1 : Math.Max(0, Math.Min(index, rows.Count - 1));
             if (selected >= 0) { rows[selected].Tag = "kb"; rows[selected].BringIntoView(); }
+            A11y.Announce(announcer, selected >= 0 ? AutomationProperties.GetName(rows[selected]) + ", " + A11y.Of(selected, rows.Count) : "No window matches that.");
         }
 
         void Move(int by)

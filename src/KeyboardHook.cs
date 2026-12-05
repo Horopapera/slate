@@ -96,6 +96,21 @@ namespace Slate
 
         public static bool Active { get; private set; }
 
+        // Set by Settings while a new shortcut is being chosen: every key then passes untouched. Read on the hook thread.
+        public static volatile bool Suspended;
+
+        /* The hook swallows Tab and posts the work to the UI thread, so a UI thread that is held up (a tray host starting,
+           a slow app being moved) would otherwise leave Alt+Tab doing nothing on the whole PC, and then replay the queued
+           steps and releases late, switching windows long after the user let go. So: while a summon has waited longer than
+           PendingMs, Tab is handed to Windows' own Alt+Tab, and everything queued until then is dropped (generation).
+           Anything that runs later than LateMs after it was posted, with Alt already up, is dropped too. */
+        const int PendingMs = 600, LateMs = 1500;
+        static int summonAt;   // Environment.TickCount when the posted summon was sent, 0 when none is waiting
+        static int generation; // bumped when the hook gives up on what it queued
+
+        // Wrap-safe (TickCount turns over every 49.7 days).
+        public static bool Older(int at, int now, int ms) { return unchecked(now - at) > ms; }
+
         // Never in test mode: the self-test and the snapshot run must not take the keyboard.
         public static void Init() { Apply(Store.Current.Settings.AltTabReplace); }
         public static void Shutdown() { Apply(false); }
@@ -155,6 +170,8 @@ namespace Slate
             if (!r.Thread.Join(1000)) Unhook(r); // the loop did not end in time: take its hook out from here
             Active = false;
             lock (gate) machine.Reset(); // forget any half-finished Alt+Tab
+            Interlocked.Increment(ref generation); // and anything it still had queued
+            Volatile.Write(ref summonAt, 0);
             Log.Write("Alt+Tab hook off");
         }
 
@@ -190,13 +207,28 @@ namespace Slate
                 try
                 {
                     var k = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                    if (Suspended) { lock (gate) machine.Reset(); return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam); }
+                    if (k.vkCode == 0x09 && (k.flags & (LLKHF_UP | LLKHF_INJECTED)) == 0 && (k.flags & LLKHF_ALTDOWN) != 0)
+                    {
+                        int at = Volatile.Read(ref summonAt);
+                        if (at != 0 && Older(at, Environment.TickCount, PendingMs))
+                        {
+                            // Slate has not answered the last Alt+Tab yet: this one is Windows'. What is queued is out of date.
+                            lock (gate) machine.Reset();
+                            Interlocked.Increment(ref generation);
+                            return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+                        }
+                    }
                     AltTabStep r;
                     lock (gate) r = machine.Feed(k.vkCode, (k.flags & LLKHF_UP) != 0, (k.flags & LLKHF_ALTDOWN) != 0, (k.flags & LLKHF_INJECTED) != 0, Down(0x10), Down(0x11));
                     if (r.Summon)
                     {
                         // The app in front saw Alt go down. A key now, while Alt is still held, keeps Alt's release from opening its menu bar.
                         SendMask();
-                        Post(SummonFromHook);
+                        int at = Environment.TickCount;
+                        if (at == 0) at = 1; // 0 means "none waiting"
+                        Volatile.Write(ref summonAt, at);
+                        Post(SummonFromHook, () => Interlocked.CompareExchange(ref summonAt, 0, at)); // answered (or dropped): no longer waiting
                     }
                     if (r.Step != 0)
                     {
@@ -232,10 +264,18 @@ namespace Slate
             SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 
-        static void Post(Action a)
+        // always runs first, even for an action that is dropped as out of date.
+        static void Post(Action a, Action always = null)
         {
             var d = ui;
-            if (d != null) d.BeginInvoke(new Action(() => { try { a(); } catch (Exception ex) { Log.Write("Alt+Tab: " + ex.Message); } }));
+            if (d == null) return;
+            int at = Environment.TickCount, gen = Volatile.Read(ref generation);
+            d.BeginInvoke(new Action(() =>
+            {
+                if (always != null) always();
+                if (gen != Volatile.Read(ref generation) || (Older(at, Environment.TickCount, LateMs) && !Down(0x12))) return;
+                try { a(); } catch (Exception ex) { Log.Write("Alt+Tab: " + ex.Message); }
+            }));
         }
 
         public static void SelfTest(Action<bool, string> check, string root)
@@ -277,6 +317,9 @@ namespace Slate
                 none &= !s.Swallow && !s.Summon && s.Step == 0;
             }
             check(none, "Alt+Tab hook: Ctrl+Alt+Del keys pass untouched");
+            check(Older(1000, 2601, PendingMs) && !Older(1000, 1500, PendingMs) && Older(int.MaxValue - 100, int.MinValue + 600, PendingMs) && !Older(int.MaxValue - 100, int.MinValue + 100, PendingMs),
+                "Alt+Tab hook: a summon counts as waiting too long only after PendingMs, also across the tick counter's turn-over");
+            check(PendingMs < LateMs, "Alt+Tab hook: Tab goes back to Windows before queued steps count as out of date");
             check(Marshal.SizeOf(typeof(INPUT)) == 40, "Alt+Tab hook: the key it sends has the size Windows expects (x64)");
             bool wasActive = Active;
             Apply(true);

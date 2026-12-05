@@ -14,8 +14,10 @@ using System.Windows.Threading;
 [assembly: System.Reflection.AssemblyTitle("Slate")]
 [assembly: System.Reflection.AssemblyProduct("Slate")]
 [assembly: System.Reflection.AssemblyDescription("A glass side panel for your apps, and a clear desktop")]
-[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.3.0.0")]
+// Updates.Running reads this: it must match the release tag, or every copy offers itself the update it already is.
+// setup\Setup.cs carries the same number.
+[assembly: System.Reflection.AssemblyVersion("0.4.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.4.0.0")]
 
 namespace Slate
 {
@@ -51,6 +53,12 @@ namespace Slate
         [STAThread]
         public static int Main(string[] args)
         {
+            // Slate.exe is built by csc alone, with no TargetFramework attribute and no app.config, so .NET may treat it as an
+            // old app and keep WPF's 4.7.1+ accessibility features (live region announcements among them) switched off. Opt in
+            // before any WPF type reads the switches. Each level needs the ones before it.
+            AppContext.SetSwitch("Switch.UseLegacyAccessibilityFeatures", false);
+            AppContext.SetSwitch("Switch.UseLegacyAccessibilityFeatures.2", false);
+            AppContext.SetSwitch("Switch.UseLegacyAccessibilityFeatures.3", false);
             if (args.Length >= 4 && args[0] == "--admin-move") return Organiser.AdminMoveMain(args[1], args[2], args[3]);
             if (args.Length >= 2 && args[0] == "--selftest") return SelfTest.Run(args[1]);
             if (args.Length >= 1 && args[0] == "--glasslab") return GlassLab.Run();
@@ -112,8 +120,9 @@ namespace Slate
                 Hotkey.SetHandler("panel", () => sidebar.ToggleFromHotkey());
                 Hotkey.SetHandler("switcher", () => SummonSwitcher(Hotkey.Binding(Store.Current.Settings, "switcher")));
                 Hotkey.SetHandler("launcher", () => Launcher.Summon());
-                // With the tray host on, the tray lives in the panel, so the shortcut opens that. The Peek button in the panel always shows Explorer's tray.
-                Hotkey.SetHandler("tray", () => { if (TrayHost.Active) { if (!sidebar.IsPanelOpen) sidebar.ToggleFromHotkey(); } else TaskbarControl.Peek(); });
+                // With the tray host on and the status rows on show, the tray lives in the panel, so the shortcut opens that.
+                // Otherwise (host off, or the clock not in the panel) it shows Explorer's tray. The Peek button in the panel always does.
+                Hotkey.SetHandler("tray", () => { if (TrayHost.Active && sidebar.StatusShown) { if (!sidebar.IsPanelOpen) sidebar.ToggleFromHotkey(); } else TaskbarControl.Peek(); });
                 var refused = Hotkey.RegisterAll();
                 if (refused.Contains("panel"))
                 {
@@ -639,6 +648,7 @@ namespace Slate
 
                 Foundation(root);
                 Features.SelfTest(Check, root);
+                A11y.SelfTest(Check, root);
             }
             catch (Exception ex) { Check(false, "self-test crashed: " + ex); }
             finally

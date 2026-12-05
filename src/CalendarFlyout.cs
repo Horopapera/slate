@@ -5,6 +5,7 @@ using System;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -62,7 +63,9 @@ namespace Slate
             const double Edge = 10, Gap = 8, DayW = 40, DayH = 34;
 
             readonly Border panel;
-            readonly TextBlock today, month;
+            readonly TextBlock today, month, announcer;
+            readonly FrameworkElement anchor;
+            readonly bool returnToAnchor;
             readonly Grid days;
             readonly DispatcherTimer midnight = new DispatcherTimer();
             DateTime view;
@@ -105,6 +108,18 @@ namespace Slate
 
                 var stack = new StackPanel { Margin = new Thickness(14, 14, 14, 12) };
                 stack.Children.Add(today); stack.Children.Add(bar); stack.Children.Add(days); stack.Children.Add(more);
+                announcer = A11y.LiveText();
+                stack.Children.Add(announcer);
+                this.anchor = anchor;
+                // Opened with Enter on the clock of a panel that had the keyboard: Escape hands the keyboard back there. Opened with
+                // the mouse, Escape only closes, as in 0.3: the panel may be folding by then and must not keep the keyboard.
+                var from = anchor == null ? null : Window.GetWindow(anchor);
+                returnToAnchor = A11y.FromKeyboard && from != null && from.IsActive;
+                AutomationProperties.SetName(this, "Calendar");
+                AutomationProperties.SetName(prev, "Previous month");
+                AutomationProperties.SetName(next, "Next month");
+                AutomationProperties.SetName(days, "Month");
+                A11y.Help(more, "Opens the Windows notification centre and calendar.");
                 var rim = new LinearGradientBrush(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), 60);
                 panel = new Border { CornerRadius = new CornerRadius(24), BorderBrush = rim, BorderThickness = new Thickness(1.2), Margin = new Thickness(Edge), Child = stack,
                     Background = new SolidColorBrush(Color.FromArgb(0xF2, 0x14, 0x17, 0x22)) }; // solid until the real glass is in place
@@ -139,13 +154,27 @@ namespace Slate
             {
                 switch (e.Key)
                 {
-                    case Key.Escape: CloseForGood(); break;
-                    case Key.Left: case Key.PageUp: Move(-1); break;
-                    case Key.Right: case Key.PageDown: Move(1); break;
-                    case Key.Home: view = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1); Render(); break;
+                    case Key.Escape:
+                        {
+                            // Back to where the keyboard was: the panel, on the clock that opened the calendar.
+                            var a = anchor;
+                            CloseForGood();
+                            var w = a == null || !returnToAnchor ? null : Window.GetWindow(a);
+                            if (w != null && w.IsVisible) { w.Activate(); if (a.Focusable && a.IsVisible) a.Focus(); }
+                            break;
+                        }
+                    case Key.Left: case Key.PageUp: Move(-1); SayMonth(); break;
+                    case Key.Right: case Key.PageDown: Move(1); SayMonth(); break;
+                    case Key.Home: view = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1); Render(); SayMonth(); break;
                     default: return;
                 }
                 e.Handled = true;
+            }
+
+            // The month shown, spoken: the arrows change it without moving the focus anywhere a reader would follow.
+            void SayMonth(bool hint = false)
+            {
+                A11y.Announce(announcer, view.ToString("MMMM yyyy") + (hint ? ". Today is " + DateTime.Today.ToString("dddd d MMMM yyyy") + ". Left and Right change the month, Home comes back, Escape closes." : ""));
             }
 
             void Render()
@@ -173,6 +202,7 @@ namespace Slate
                         FontWeight = isToday ? FontWeights.SemiBold : FontWeights.Normal,
                         Foreground = isToday ? new SolidColorBrush(Color.FromRgb(0x08, 0x12, 0x1C)) : inMonth ? Ui.Brush("Ink") : Ui.Brush("Ink3") };
                     var cell = new Border { CornerRadius = new CornerRadius(11), Margin = new Thickness(2), Child = t, Background = isToday ? Ui.Brush("Accent") : Brushes.Transparent };
+                    AutomationProperties.SetName(t, A11y.DayName(d, now)); // a reader browsing the grid hears the full date, not "5"
                     Grid.SetColumn(cell, i % 7); Grid.SetRow(cell, 1 + i / 7);
                     days.Children.Add(cell);
                 }
@@ -241,6 +271,7 @@ namespace Slate
                 PlaceGlass();
                 if (sheet != null) { sheet.Panel.Opacity = 0f; sheet.SetShown(true); sheet.Fade(1f, 140); }
                 Dispatcher.BeginInvoke(new Action(PlaceGlass), DispatcherPriority.Loaded);
+                Dispatcher.BeginInvoke(new Action(() => SayMonth(true)), DispatcherPriority.ApplicationIdle); // once it is up and has the focus
                 ArmMidnight();
             }
 

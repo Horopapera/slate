@@ -155,10 +155,10 @@ namespace Slate
             {
                 var text = box.Text.Trim();
                 var url = ParseUrl(text) ?? (text.Length > 0 && text.IndexOf("://", StringComparison.Ordinal) < 0 ? ParseUrl("https://" + text) : null);
-                if (url == null) { msg.Text = "That is not a web address. Use one that starts with http:// or https://."; msg.Visibility = Visibility.Visible; return; }
+                if (url == null) { msg.Text = "That is not a web address. Use one that starts with http:// or https://."; msg.Visibility = Visibility.Visible; msg.UpdateLayout(); A11y.Raise(msg); return; }
                 int n = 0;
                 try { n = AddLink(url, null, "apps"); }
-                catch (Exception ex) { msg.Text = "Could not add it: " + ex.Message; msg.Visibility = Visibility.Visible; return; }
+                catch (Exception ex) { msg.Text = "Could not add it: " + ex.Message; msg.Visibility = Visibility.Visible; msg.UpdateLayout(); A11y.Raise(msg); return; }
                 win.Close();
                 var sw = owner as SettingsWindow;
                 if (sw != null) sw.ShowToast(n > 0 ? "Added the web link." : "That link is already in your panel.");
@@ -185,6 +185,10 @@ namespace Slate
                 if (e.Key == Key.Escape) win.Close();
                 else if (e.Key == Key.Enter) { add(); e.Handled = true; }
             };
+            // The box is named for a screen reader (its hint text is only drawn), and a refusal is spoken as it appears.
+            System.Windows.Automation.AutomationProperties.SetName(box, "Web address");
+            System.Windows.Automation.AutomationProperties.SetName(win, "Add a web link");
+            A11y.MakeLive(msg, true);
             win.Loaded += (s, e) => box.Focus();
             win.ShowDialog();
         }

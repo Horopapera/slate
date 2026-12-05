@@ -120,6 +120,10 @@ namespace Slate
             Ext.Safely("Launcher.Init", Launcher.Init);
             Ext.Safely("KeyboardHook.Init", KeyboardHook.Init);
             Ext.Safely("Updates.Init", Updates.Init);
+            // The panel was first drawn before any of this: Recent and Frequent had no resolver yet and icon packs were not loaded.
+            // Nothing else is sure to redraw it soon (with no panel app running, the window poll never does), so redraw it now.
+            var sb = SlateApp.Sidebar;
+            if (sb != null) Ext.Safely("first redraw", sb.Refresh);
         }
 
         public static void Shutdown()

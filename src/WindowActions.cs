@@ -34,6 +34,7 @@ namespace Slate
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
+        [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
         [DllImport("user32.dll", SetLastError = true)] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, int flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern ushort RegisterClassExW(ref WNDCLASSEX c);
@@ -97,7 +98,8 @@ namespace Slate
         {
             var h = win.Hwnd;
             bool zoomed = IsZoomed(h);
-            menu.Items.Add(Ui.MenuItem(zoomed ? GlyphRestore : GlyphMaximise, zoomed ? "Restore" : "Maximise", () => { if (IsWindow(h)) ShowWindow(h, zoomed ? SwRestore : SwMaximize); }));
+            // Async: a plain ShowWindow on another app's window waits for that app, and a hung one would freeze the panel.
+            menu.Items.Add(Ui.MenuItem(zoomed ? GlyphRestore : GlyphMaximise, zoomed ? "Restore" : "Maximise", () => { if (IsWindow(h) && !Placement.Hung(h)) ShowWindowAsync(h, zoomed ? SwRestore : SwMaximize); }));
             var sub = MoveMenu(new List<IntPtr> { h });
             if (sub != null) menu.Items.Add(sub);
         }
@@ -153,6 +155,8 @@ namespace Slate
         public static bool TryMove(IntPtr hwnd, MonitorInfo target)
         {
             if (hwnd == IntPtr.Zero || target == null || !IsWindow(hwnd)) return false;
+            // The steps below wait on the window's own thread (each reads what the one before did), so a hung app is left alone.
+            if (Placement.Hung(hwnd)) return false;
             var from = Monitors.OfWindow(hwnd);
             if (from == null) return false;
             if (string.Equals(from.Device, target.Device, StringComparison.OrdinalIgnoreCase)) return true;

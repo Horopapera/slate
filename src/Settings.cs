@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -41,7 +42,7 @@ namespace Slate
     {
         readonly Grid main, overlay;
         readonly Border back, toast;
-        readonly TextBlock toastText;
+        readonly TextBlock toastText, announcer;
         readonly Dictionary<string, RadioButton> tabs = new Dictionary<string, RadioButton>();
         readonly DispatcherTimer toastTimer = new DispatcherTimer();
         string current = "";
@@ -117,8 +118,27 @@ namespace Slate
             toast = (Border)root.FindName("Toast");
             toastText = (TextBlock)root.FindName("ToastText");
             var tabHost = (StackPanel)root.FindName("Tabs");
-            ((Button)root.FindName("Close")).Click += (s, e) => Hide();
-            ((Button)root.FindName("Quit")).Click += (s, e) => SlateApp.Quit();
+            var closeBtn = (Button)root.FindName("Close");
+            var quitBtn = (Button)root.FindName("Quit");
+            closeBtn.Click += (s, e) => Hide();
+            quitBtn.Click += (s, e) => SlateApp.Quit();
+            AutomationProperties.SetName(closeBtn, "Close settings");
+            A11y.Help(quitBtn, "Closes Slate completely. The panel goes until you start Slate again.");
+
+            // Keyboard order follows the eye: the tab list (one stop, arrows move between tabs), the page, Quit, then Close.
+            // The page keeps its own order (Local) so Tab walks it top to bottom before leaving.
+            KeyboardNavigation.SetTabNavigation(tabHost, KeyboardNavigationMode.Once);
+            KeyboardNavigation.SetDirectionalNavigation(tabHost, KeyboardNavigationMode.Cycle);
+            KeyboardNavigation.SetTabIndex(tabHost, 1);
+            KeyboardNavigation.SetTabNavigation(main, KeyboardNavigationMode.Local);
+            KeyboardNavigation.SetTabIndex(main, 2);
+            KeyboardNavigation.SetTabIndex(quitBtn, 3);
+            KeyboardNavigation.SetTabIndex(closeBtn, 4);
+            KeyboardNavigation.SetTabNavigation(overlay, KeyboardNavigationMode.Cycle); // the picker is modal: Tab stays inside it
+            AutomationProperties.SetName(tabHost, "Settings pages");
+            A11y.MakeLive(toastText);
+            announcer = A11y.LiveText();
+            ((Grid)root).Children.Add(announcer);
 
             AddTab(tabHost, "apps", Glyph.Apps, "Apps");
             AddTab(tabHost, "tidy", Glyph.Broom, "Tidy desktop");
@@ -131,6 +151,7 @@ namespace Slate
             IsVisibleChanged += (s, e) =>
             {
                 if (IsVisible) return;
+                Capture(false); // hidden mid-choice: Slate's shortcuts come back (a key button rebuilt on the next showing starts afresh)
                 if (overlay.Visibility == Visibility.Visible && pickerClose != null) pickerClose(); // never leave a half-open picker behind
                 main.Children.Clear();
                 installed = null;
@@ -165,7 +186,16 @@ namespace Slate
             sp.Children.Add(ic);
             sp.Children.Add(new TextBlock { Text = label, Margin = new Thickness(11, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
             var rb = new RadioButton { Style = Ui.Style("Tab"), Content = sp, GroupName = "tabs" };
+            AutomationProperties.SetName(rb, label);
             rb.Checked += (s, e) => { if (current != key) ShowTab(key); };
+            // Arrowing through the tab list opens each page as it lands, as tab lists do; a click already checks the tab. Only a
+            // move from another tab counts: when the window is opened on a page, WPF hands focus back to whichever tab had it
+            // last, and that must not take the window off the page it was asked for.
+            rb.GotKeyboardFocus += (s, e) =>
+            {
+                var from = e.OldFocus as DependencyObject;
+                if (A11y.FromKeyboard && rb.IsChecked != true && from != null && from != rb && hostPanel.IsAncestorOf(from)) rb.IsChecked = true;
+            };
             tabs[key] = rb;
             hostPanel.Children.Add(rb);
         }
@@ -175,6 +205,11 @@ namespace Slate
             if (!tabs.ContainsKey(key)) key = "apps";
             current = key;
             tabs[key].IsChecked = true;
+            // If a tab was the window's last focus, make it this one, so activating the window lands on the open page's tab.
+            var last = FocusManager.GetFocusedElement(this) as RadioButton;
+            if (last != null && last != tabs[key] && tabs.ContainsValue(last)) FocusManager.SetFocusedElement(this, tabs[key]);
+            // Tab into the list lands on the open page's tab, not the first one.
+            A11y.TabOnce(tabs[key].Parent, tabs[key]);
             if (key == "tidy") Scan(false);
             Refresh();
         }
@@ -182,6 +217,13 @@ namespace Slate
         void Refresh()
         {
             if (overlay.Visibility == Visibility.Visible) return; // the picker is open; redraw when it closes
+            // A redraw throws the page's controls away. When the keyboard was in the page, put it back on the same control
+            // (matched by its name and kind, else by position), so saving a setting never drops focus to nowhere.
+            var was = Keyboard.FocusedElement as FrameworkElement;
+            bool restore = IsActive && was != null && main.IsAncestorOf(was) && A11y.FromKeyboard;
+            string wasName = restore ? AutomationProperties.GetName(was) : null;
+            Type wasType = restore ? was.GetType() : null;
+            int wasIndex = restore ? Focusables(main).IndexOf(was) : -1;
             main.Children.Clear();
             UIElement page;
             switch (current)
@@ -193,11 +235,42 @@ namespace Slate
                 default: page = AppsPage(); break;
             }
             main.Children.Add(page);
+            if (restore)
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    var all = Focusables(main);
+                    var match = !string.IsNullOrEmpty(wasName) ? all.FirstOrDefault(f => f.GetType() == wasType && AutomationProperties.GetName(f) == wasName) : null;
+                    if (match == null && all.Count > 0 && wasIndex >= 0) match = all[Math.Min(wasIndex, all.Count - 1)];
+                    if (match != null) match.Focus();
+                }), DispatcherPriority.Loaded);
         }
+
+        // The page's keyboard stops in visual-tree order (which is the Tab order here: nothing sets a TabIndex inside a page).
+        static List<FrameworkElement> Focusables(DependencyObject root)
+        {
+            var found = new List<FrameworkElement>();
+            var stack = new Stack<DependencyObject>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                var d = stack.Pop();
+                var fe = d as FrameworkElement;
+                if (fe != null && fe != root && fe.Focusable && fe.IsVisible && fe.IsEnabled && KeyboardNavigation.GetIsTabStop(fe)) found.Add(fe);
+                if (!(d is Visual)) continue;
+                int n = VisualTreeHelper.GetChildrenCount(d);
+                for (int i = n - 1; i >= 0; i--) stack.Push(VisualTreeHelper.GetChild(d, i));
+            }
+            return found;
+        }
+
+        // Spoken through the window's hidden live text (key capture prompts, a shortcut's new state).
+        public void Announce(string text) { A11y.Announce(announcer, text); }
 
         public void ShowToast(string message, bool error = false)
         {
+            A11y.MakeLive(toastText, error);
             toastText.Text = message;
+            A11y.Raise(toastText);
             toast.BorderBrush = Ui.Brush(error ? "Danger" : "LineStrong");
             toast.Visibility = Visibility.Visible;
             toastTimer.Stop();
@@ -241,7 +314,8 @@ namespace Slate
                 grid.Children.Add(t);
             }
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(glyph == null ? 8 : 0, 0, 14, 0) };
-            text.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold });
+            var titleBlock = new TextBlock { Text = title, FontWeight = FontWeights.SemiBold };
+            text.Children.Add(titleBlock);
             descBlock = new TextBlock { Text = desc, Foreground = Ui.Brush("Ink2"), FontSize = 12.5, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) };
             text.Children.Add(descBlock);
             Grid.SetColumn(text, 1);
@@ -251,6 +325,7 @@ namespace Slate
                 ((FrameworkElement)control).VerticalAlignment = VerticalAlignment.Center;
                 Grid.SetColumn(control, 2);
                 grid.Children.Add(control);
+                A11y.LabelRow(control, titleBlock, desc); // the row's words become the control's spoken name and help
             }
             return Card(grid, minHeight);
         }
@@ -303,6 +378,9 @@ namespace Slate
             var more = Pill("PillRight", "", Glyph.Chevron, () => { });
             more.Margin = new Thickness(3, 0, 0, 0);
             more.ToolTip = "More ways to add";
+            AutomationProperties.SetName(more, "More ways to add");
+            AutomationProperties.SetName(add, "Add apps");
+            A11y.Help(add, "Choose from the apps installed on this PC.");
             var menu = new ContextMenu { PlacementTarget = more, Placement = PlacementMode.Bottom, HorizontalOffset = -150, VerticalOffset = 4 };
             // Filled on each click, so feature files (Ext.AddMenu) and the group presets are always current.
             more.Click += (s, e) =>
@@ -341,6 +419,22 @@ namespace Slate
                 Action commit = () => { var n = box.Text.Trim(); if (n.Length == 0) { box.Text = group.Name; return; } if (n != group.Name) { group.Name = n; Dispatcher.BeginInvoke(new Action(Store.Commit), DispatcherPriority.Background); } }; // deferred so the click that ended the edit still lands
                 box.LostKeyboardFocus += (s, e) => commit();
                 box.KeyDown += (s, e) => { if (e.Key == Key.Enter) { Keyboard.ClearFocus(); e.Handled = true; } };
+                AutomationProperties.SetName(box, "Name of group " + g.Name); // one name per chip: a reader tells them apart, and a redraw finds the moved one
+                A11y.Help(box, "Type to rename the group. Alt+Left and Alt+Right move it.");
+                // The keyboard's way to reorder (the grip is mouse-only): Alt+Left or Alt+Right swaps the group with its neighbour.
+                box.PreviewKeyDown += (s, e) =>
+                {
+                    if (e.Key != Key.System || (e.SystemKey != Key.Left && e.SystemKey != Key.Right)) return;
+                    var list = Store.Current.Groups;
+                    int i = list.IndexOf(group), j = i + (e.SystemKey == Key.Left ? -1 : 1);
+                    e.Handled = true;
+                    if (i < 0 || j < 0 || j >= list.Count) return;
+                    commit();
+                    AutomationProperties.SetName(box, "Name of group " + group.Name); // a rename just committed: the redraw looks for the new name
+                    list[i] = list[j]; list[j] = group;
+                    Store.Commit();
+                    Announce(group.Name + ", moved to " + A11y.Of(j, list.Count));
+                };
                 var sp = new StackPanel { Orientation = Orientation.Horizontal };
                 var chipGrip = new Border { Background = Brushes.Transparent, Width = 16, Cursor = Cursors.SizeAll, ToolTip = "Drag to reorder groups", Child = Ui.Icon(Glyph.Grip, 11, "Ink3") };
                 sp.Children.Add(chipGrip);
@@ -349,6 +443,8 @@ namespace Slate
                 {
                     var del = Pill("IconButton", "", Glyph.Close, () => { Store.Current.Groups.Remove(group); Store.Commit(); });
                     del.Width = 22; del.Height = 22; del.FontSize = 8; del.ToolTip = "Delete group (its items go back to the loose list)";
+                    AutomationProperties.SetName(del, "Delete group " + g.Name);
+                    A11y.Help(del, "Its items go back to the loose list.");
                     del.Margin = new Thickness(0, 0, 3, 0);
                     sp.Children.Add(del);
                 }
@@ -358,6 +454,7 @@ namespace Slate
             }
             var newGroup = Pill("PillQuiet", "Group", Glyph.Add, () => { });
             newGroup.Height = 30;
+            AutomationProperties.SetName(newGroup, "New group");
             var groupMenu = new ContextMenu { PlacementTarget = newGroup, Placement = PlacementMode.Bottom, VerticalOffset = 4 };
             newGroup.Click += (s, e) =>
             {
@@ -417,6 +514,22 @@ namespace Slate
             Action commit = () => { var n = name.Text.Trim(); if (n.Length == 0) { name.Text = app.Name; return; } if (n != app.Name) { app.Name = n; Dispatcher.BeginInvoke(new Action(Store.Commit), DispatcherPriority.Background); } };
             name.LostKeyboardFocus += (s, e) => commit();
             name.KeyDown += (s, e) => { if (e.Key == Key.Enter) { Keyboard.ClearFocus(); e.Handled = true; } };
+            AutomationProperties.SetName(name, "Name of " + app.Name + (app.Hidden ? ", hidden" : ""));
+            A11y.Help(name, "Type to rename. Alt+Up and Alt+Down move it in the list.");
+            // The keyboard's way to reorder (the grip is mouse-only): Alt+Up or Alt+Down swaps the item with its neighbour.
+            name.PreviewKeyDown += (s, e) =>
+            {
+                if (e.Key != Key.System || (e.SystemKey != Key.Up && e.SystemKey != Key.Down)) return;
+                var list = Store.Current.Apps;
+                int i = list.IndexOf(app), j = i + (e.SystemKey == Key.Up ? -1 : 1);
+                e.Handled = true;
+                if (i < 0 || j < 0 || j >= list.Count) return;
+                commit();
+                AutomationProperties.SetName(name, "Name of " + app.Name + (app.Hidden ? ", hidden" : "")); // a rename just committed: the redraw looks for the new name
+                list[i] = list[j]; list[j] = app;
+                Store.Commit();
+                Announce(app.Name + ", moved to " + A11y.Of(j, list.Count));
+            };
             Grid.SetColumn(name, 2);
             grid.Children.Add(name);
 
@@ -434,6 +547,8 @@ namespace Slate
                     menu.Items.Add(Ui.MenuItem(target.Id == app.GroupId ? Glyph.Check : "", target.Name, () => { app.GroupId = target.Id; Store.Commit(); }));
                 }
                 gb.Click += (s, e) => { menu.IsOpen = true; };
+                AutomationProperties.SetName(gb, "Group: " + g.Name);
+                A11y.Help(gb, "Choose which group " + app.Name + " sits in.");
                 Grid.SetColumn(gb, 3);
                 grid.Children.Add(gb);
             }
@@ -443,6 +558,8 @@ namespace Slate
             eye.ToolTip = app.Hidden ? "Show in panel" : "Hide from panel";
             var del = Pill("IconButton", "", Glyph.Delete, () => { Organiser.RemoveApp(app); ShowToast("Removed " + app.Name + "."); });
             del.ToolTip = "Remove from Slate";
+            AutomationProperties.SetName(eye, app.Hidden ? "Show " + app.Name + " in panel" : "Hide " + app.Name + " from panel");
+            AutomationProperties.SetName(del, "Remove " + app.Name + " from Slate");
             buttons.Children.Add(eye);
             buttons.Children.Add(del);
             Grid.SetColumn(buttons, 4);
@@ -647,6 +764,7 @@ namespace Slate
                     row.Children.Add(new TextBlock { Text = a.Name, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 200 });
                     var tb = new ToggleButton { Style = Ui.Style("Pick"), Content = row, Width = 300, IsChecked = picked.Contains(a.Aumid), IsEnabled = !already, ToolTip = already ? a.Name + " (already in your panel)" : a.Name, HorizontalContentAlignment = HorizontalAlignment.Left };
                     tb.Click += (s, e) => { if (tb.IsChecked == true) picked.Add(appRef.Aumid); else picked.Remove(appRef.Aumid); foot(); };
+                    AutomationProperties.SetName(tb, already ? a.Name + ", already in your panel" : a.Name);
                     wrap.Children.Add(tb);
 
                     ImageSource cached;
@@ -662,6 +780,24 @@ namespace Slate
                 if (wrap.Children.Count == 0) wrap.Children.Add(new TextBlock { Text = "No installed app matches that.", Foreground = Ui.Brush("Ink2"), Margin = new Thickness(12, 30, 0, 0) });
             };
             search.TextChanged += (s, e) => fill();
+            AutomationProperties.SetName(search, "Search installed apps");
+            A11y.Help(search, "Type to filter. Tab moves to the list; arrows move through it and Space picks an app. Escape cancels.");
+            // The list is one Tab stop (arrows move inside it), so Tab goes search, list, Cancel, Add rather than through every app.
+            KeyboardNavigation.SetTabNavigation(wrap, KeyboardNavigationMode.Once);
+            AutomationProperties.SetName(wrap, "Installed apps");
+            A11y.MakeLive(count);
+            // Closed from the keyboard: the focus goes back to the Add apps button rather than into the hidden sheet.
+            var closeInner = close;
+            close = () =>
+            {
+                bool kb = overlay.IsKeyboardFocusWithin;
+                closeInner();
+                if (kb) Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    var to = Focusables(main).FirstOrDefault(f => AutomationProperties.GetName(f) == "Add apps");
+                    if (to != null) to.Focus();
+                }), DispatcherPriority.Loaded);
+            };
 
             var sheet = new Grid { Width = 660, Height = 530 };
             sheet.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -719,7 +855,7 @@ namespace Slate
             if (r.Errors.Count > 0) text += "\n" + string.Join("\n", r.Errors.Take(3)) + (r.Errors.Count > 3 ? "\nand " + (r.Errors.Count - 3) + " more." : "");
             bannerText = text;
             bannerError = r.Errors.Count > 0;
-           
+            Announce(text); // the banner is redrawn with the page, so its news is spoken once here
         }
 
         UIElement TidyPage()
@@ -784,6 +920,7 @@ namespace Slate
                 {
                     var dismiss = Pill("IconButton", "", Glyph.Close, () => { bannerText = null; Refresh(); });
                     dismiss.FontSize = 9;
+                    AutomationProperties.SetName(dismiss, "Dismiss");
                     DockPanel.SetDock(dismiss, Dock.Right);
                     dock.Children.Add(dismiss);
                 }
@@ -921,6 +1058,8 @@ namespace Slate
                 var caption = new TextBlock { Text = label + "  " + value, FontSize = 12, Foreground = Ui.Brush("Ink2") };
                 var slider = new Slider { Minimum = 0, Maximum = 100, Value = value, IsMoveToPointEnabled = true, Margin = new Thickness(0, 2, 0, 0) };
                 slider.ValueChanged += (o, e) => { int v = (int)Math.Round(slider.Value); caption.Text = label + "  " + v; apply(v); };
+                slider.SmallChange = 1; slider.LargeChange = 10; // arrows step by 1, Page Up and Page Down by 10
+                AutomationProperties.SetName(slider, label);
                 sp.Children.Add(caption);
                 sp.Children.Add(slider);
                 return sp;
@@ -933,18 +1072,26 @@ namespace Slate
             page.Children.Add(SetRow(null, "Open windows", "An Open folder at the top of the panel holds the windows you have open. Apps in your panel also show a small bar when they are running.", Switch(s.ShowOpenWindows, v => SaveSettings(x => x.ShowOpenWindows = v))));
             page.Children.Add(SetRow(null, "Open folder shows everything", "Off: only windows whose app is not already in your panel. On: every open window, including apps that also sit in your groups.", Switch(s.OpenShowsAll, v => SaveSettings(x => x.OpenShowsAll = v))));
             page.Children.Add(SetRow(null, "Hide the Windows taskbar", "Slate stands in for it: Start, the clock, volume, network and battery move into the panel, with a button that brings the system tray up when you need it. The taskbar comes back whenever Slate is closed.", Switch(s.HideTaskbar, v => SaveSettings(x => x.HideTaskbar = v))));
-            page.Children.Add(SetRow(null, "Clock, volume and network in the panel", "They always show while the taskbar is hidden. Turn this on to have them in the panel all the time.", Switch(s.ShowStatusAlways, v => SaveSettings(x => x.ShowStatusAlways = v))));
+            page.Children.Add(SetRow(null, "Clock, volume and network in the panel", "They always show while the taskbar is hidden. Turn this on to have them in the panel all the time. Media controls and tray icons appear with them.", Switch(s.ShowStatusAlways, v => SaveSettings(x => x.ShowStatusAlways = v))));
             page.Children.Add(SetRow(null, "Start with Windows", "Slate is ready as soon as you sign in.", Switch(s.Autostart, v => SaveSettings(x => x.Autostart = v))));
             page.Children.Add(SetRow(null, "Open groups", "Whether a group in the panel opens as the pointer rests on it, or only when you click it.",
                 Segmented("groupopen", s.GroupOpen, new[] { "hover", "click" }, new[] { "On hover", "On click" }, v => SaveSettings(x => x.GroupOpen = v))));
 
+            // The swatches are a radio group (they were plain dots): one Tab stop, arrows move between colours, the chosen
+            // one is announced as selected. They look as before; only a keyboard focus ring is new.
             var swatches = new StackPanel { Orientation = Orientation.Horizontal };
+            KeyboardNavigation.SetTabNavigation(swatches, KeyboardNavigationMode.Once);
+            KeyboardNavigation.SetDirectionalNavigation(swatches, KeyboardNavigationMode.Cycle);
             foreach (var hex in new[] { "#7CC4FF", "#8FE3B0", "#FFC66B", "#FF8FA3", "#C7A6FF", "#F4F6FB" })
             {
                 var c = hex;
                 bool on = string.Equals(s.Accent, c, StringComparison.OrdinalIgnoreCase);
-                var dot = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(12), Background = new SolidColorBrush(Ui.ParseColor(c, Colors.White)), BorderBrush = Brushes.White, BorderThickness = new Thickness(on ? 2.5 : 0), Margin = new Thickness(4, 0, 4, 0), Cursor = Cursors.Hand, ToolTip = c };
-                dot.MouseLeftButtonUp += (sender, e) => SaveSettings(x => x.Accent = c);
+                var dot = new RadioButton { Style = Ui.Style("Swatch"), GroupName = "accent", IsChecked = on, Background = new SolidColorBrush(Ui.ParseColor(c, Colors.White)), ToolTip = c };
+                AutomationProperties.SetName(dot, "Accent: " + A11y.ColourName(c));
+                dot.Click += (sender, e) => SaveSettings(x => x.Accent = c);
+                // Arrows only move the focus in a radio group; choosing the colour stays with Space or a click, so walking
+                // past the colours does not repaint everything on each step.
+                if (on) A11y.TabOnce(swatches, dot);
                 swatches.Children.Add(dot);
             }
             page.Children.Add(SetRow(null, "Accent", "The glow and highlights.", swatches));
@@ -971,10 +1118,13 @@ namespace Slate
                 });
                 var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 controls.Children.Add(KeyButton(a.Id));
-                var reset = Pill("PillQuiet", "Reset", null, () => SaveSettings(x => Hotkey.SetBinding(x, action.Id, action.Default)));
+                var reset = Pill("PillQuiet", "Reset", null, () => { SaveSettings(x => Hotkey.SetBinding(x, action.Id, action.Default)); AnnounceState(action.Id); });
                 reset.Margin = new Thickness(6, 0, 0, 0); reset.ToolTip = string.IsNullOrEmpty(a.Default) ? "Back to no shortcut" : "Back to " + Hotkey.Display(a.Default);
-                var off = Pill("PillQuiet", "Off", null, () => SaveSettings(x => Hotkey.SetBinding(x, action.Id, "")));
+                var off = Pill("PillQuiet", "Off", null, () => { SaveSettings(x => Hotkey.SetBinding(x, action.Id, "")); AnnounceState(action.Id); });
                 off.Margin = new Thickness(6, 0, 0, 0);
+                AutomationProperties.SetName(reset, "Reset " + a.Label);
+                A11y.Help(reset, (string)reset.ToolTip);
+                AutomationProperties.SetName(off, "Turn off " + a.Label);
                 controls.Children.Add(reset);
                 controls.Children.Add(off);
                 page.Children.Add(KeyRow(a.Label, desc, controls));
@@ -996,10 +1146,11 @@ namespace Slate
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
-            text.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold });
+            var titleBlock = new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold };
+            text.Children.Add(titleBlock);
             text.Children.Add(desc);
             grid.Children.Add(text);
-            if (control != null) { Grid.SetColumn(control, 1); grid.Children.Add(control); }
+            if (control != null) { Grid.SetColumn(control, 1); grid.Children.Add(control); A11y.LabelRow(control, titleBlock, A11y.ContentText(desc)); }
             return Card(grid);
         }
 
@@ -1013,12 +1164,20 @@ namespace Slate
             key.FontFamily = new FontFamily("Cascadia Mono, Consolas");
             key.FontSize = 12.5;
             key.MinWidth = 160;
+            var act = Hotkey.Find(actionId);
+            string label = act != null ? act.Label : actionId;
+            // The row's "Not available" line is only seen (the button's own name and help keep the row text off it), so the state goes in the name.
+            AutomationProperties.SetName(key, "Shortcut for " + label + ": " + (string.IsNullOrEmpty(binding) ? "not set" : Hotkey.Display(binding)
+                + (Hotkey.State(actionId) == HotkeyState.Unavailable ? ", not available: another app or Windows has it" : "")));
+            A11y.Help(key, "Press Enter, then the new keys. Escape cancels.");
             bool listening = false;
             string warned = null; // a common app shortcut pressed once; pressing it again saves it
+            // Every prompt on the button is also spoken: a screen reader user cannot see the face change.
+            Action<string> say = t => { key.Content = t; Announce(t); };
             key.Click += (sender, e) =>
             {
-                listening = true; capturingHotkey = true; warned = null;
-                key.Content = "Press keys...";
+                listening = true; Capture(true); warned = null;
+                say("Press keys...");
                 key.BorderBrush = (Brush)Ui.Res("Accent");
                 key.Focus();
             };
@@ -1027,29 +1186,52 @@ namespace Slate
                 if (!listening) return;
                 e.Handled = true;
                 var k = e.Key == Key.System ? e.SystemKey : e.Key;
-                if (k == Key.Escape) { listening = false; capturingHotkey = false; Refresh(); return; }
+                if (k == Key.Escape) { listening = false; Capture(false); Announce("Cancelled"); Refresh(); return; }
                 if (k == Key.LeftCtrl || k == Key.RightCtrl || k == Key.LeftAlt || k == Key.RightAlt || k == Key.LeftShift || k == Key.RightShift || k == Key.LWin || k == Key.RWin) return;
                 var combo = Hotkey.Describe(Keyboard.Modifiers, k);
-                if (combo == null) { key.Content = "Add Ctrl, Alt or Shift"; return; }
+                if (combo == null) { say("Add Ctrl, Alt or Shift"); return; }
                 if (Hotkey.ReservedByWindows(combo))
                 {
-                    key.Content = "Windows keeps that one";
+                    say("Windows keeps that one");
                     if (combo == "Alt+Tab") ShowToast("Windows keeps Alt+Tab. Turn on Replace Alt+Tab below to have it open Slate's switcher.");
                     return;
                 }
                 var clash = Hotkey.ConflictWith(Store.Current.Settings, actionId, combo);
-                if (clash != null) { var other = Hotkey.Find(clash); key.Content = "Already used for " + (other != null ? other.Label : clash); return; }
+                if (clash != null) { var other = Hotkey.Find(clash); say("Already used for " + (other != null ? other.Label : clash)); return; }
                 if (Hotkey.CommonAppShortcut(combo) && warned != combo)
                 {
                     warned = combo;
-                    key.Content = "Most apps use that. Press again to keep it";
+                    say("Most apps use that. Press again to keep it");
                     return;
                 }
-                listening = false; capturingHotkey = false;
+                listening = false; Capture(false); // every shortcut back first; the save then moves this one to its new keys
                 SaveSettings(x => Hotkey.SetBinding(x, actionId, combo));
+                AnnounceState(actionId);
             };
-            key.LostKeyboardFocus += (sender, e) => { if (listening) { listening = false; capturingHotkey = false; Refresh(); } };
+            key.LostKeyboardFocus += (sender, e) => { if (listening) { listening = false; Capture(false); Refresh(); } };
             return key;
+        }
+
+        // After a shortcut is saved, reset or turned off: say what it is now and whether Windows gave it to Slate
+        // (the page's "Not available" line is only seen, so it is spoken here too).
+        void AnnounceState(string actionId)
+        {
+            var b = Hotkey.Binding(Store.Current.Settings, actionId);
+            var st = Hotkey.State(actionId);
+            Announce((string.IsNullOrEmpty(b) ? "No shortcut" : Hotkey.Display(b)) + ", "
+                + (st == HotkeyState.Off ? "off" : st == HotkeyState.Active ? "active" : "not available: another app or Windows has it"));
+        }
+
+        // While a shortcut is being chosen Slate lets go of its own. Otherwise Windows turns a key Slate holds into a hotkey
+        // message for the panel before this window sees it, so "Already used for" could never show and the button would
+        // just wait. The Alt+Tab hook passes every key through meanwhile, so Alt+Tab does not bring up Slate's switcher.
+        void Capture(bool on)
+        {
+            if (capturingHotkey == on) return;
+            capturingHotkey = on;
+            KeyboardHook.Suspended = on;
+            if (on) Hotkey.Release();
+            else foreach (var id in Hotkey.RegisterAll()) Log.Write("shortcut " + id + " not available after choosing a shortcut: " + Hotkey.Binding(Store.Current.Settings, id));
         }
 
         /* ---------- About ---------- */
@@ -1059,13 +1241,23 @@ namespace Slate
             page.Children.Add(Head("About", "Slate " + typeof(SettingsWindow).Assembly.GetName().Version.ToString(3)));
             page.Children.Add(SetRow(Glyph.Shield, "Your files stay yours", "Slate only moves things. It never deletes or overwrites, and it keeps a log of every move so a tidy can be reversed.", null));
             page.Children.Add(SetRow(Glyph.Folder, "Where Slate keeps its data", Paths.DataDir, Pill("Pill", "Open folder", null, () => { try { System.Diagnostics.Process.Start(Paths.DataDir); } catch { } })));
-            page.Children.Add(SetRow(Glyph.Search, "Tips", "Hover the rail to spread it open and click an app to launch it. To search, press your keyboard shortcut or click the search icon, type, then press Enter. Right-click an app for more. Click the Slate mark to pin the panel open.", null));
+            page.Children.Add(SetRow(Glyph.Search, "Tips", "Hover the rail to spread it open and click an app to launch it. To search, press your keyboard shortcut or click the search icon, type, then press Enter. Right-click an app for more. Click the Slate mark to pin the panel open. From the keyboard: arrows move, Enter opens, the menu key or Shift+F10 gives the right-click menu, and Escape closes.", null));
             foreach (var row in Ext.BuildRows(this, "about")) page.Children.Add(row);
             return page;
         }
 
         void OnKey(object sender, KeyEventArgs e)
         {
+            // Ctrl+Tab and Ctrl+Shift+Tab step through the pages from anywhere in the window, as in most tabbed windows.
+            if (e.Key == Key.Tab && (Keyboard.Modifiers & ModifierKeys.Control) != 0 && !capturingHotkey && overlay.Visibility != Visibility.Visible)
+            {
+                var keys = tabs.Keys.ToList();
+                int i = A11y.ListStep(keys.IndexOf(current), keys.Count, (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? Key.Up : Key.Down);
+                ShowTab(keys[i]);
+                tabs[keys[i]].Focus();
+                e.Handled = true;
+                return;
+            }
             if (e.Key != Key.Escape || capturingHotkey) return;
             if (overlay.Visibility == Visibility.Visible && pickerClose != null) pickerClose();
             else Hide();
