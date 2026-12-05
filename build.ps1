@@ -17,6 +17,8 @@ $slateOnly = @(
   "$fx\System.Drawing.dll", "$fx\System.Windows.Forms.dll", "$fx\System.Web.Extensions.dll", "$fx\System.Management.dll",
   # Windows' own composition layer (for real glass), described by metadata that ships inside Windows:
   "$env:WINDIR\System32\WinMetadata\Windows.UI.winmd", "$env:WINDIR\System32\WinMetadata\Windows.Foundation.winmd",
+  # the media session (Media.cs) and the streams its album art comes in:
+  "$env:WINDIR\System32\WinMetadata\Windows.Media.winmd", "$env:WINDIR\System32\WinMetadata\Windows.Storage.winmd",
   "$fx\System.Runtime.dll", "$fx\System.Runtime.WindowsRuntime.dll", "$fx\System.Runtime.InteropServices.WindowsRuntime.dll",
   "$fx\System.Numerics.dll",
   "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Numerics.Vectors\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Numerics.Vectors.dll"
