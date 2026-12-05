@@ -406,26 +406,44 @@ namespace Slate
             return false;
         }
 
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        static readonly uint OwnPid = (uint)Process.GetCurrentProcess().Id;
+
+        // Explorer's taskbar. Not FindWindow("Shell_TrayWnd"): with tray icons in the panel on, the first window of that
+        // class is Slate's own hidden tray host, and hiding or restoring that would leave Explorer's bar as it was.
+        internal static IntPtr ExplorerTray()
+        {
+            var w = IntPtr.Zero;
+            while ((w = FindWindowExW(IntPtr.Zero, w, "Shell_TrayWnd", null)) != IntPtr.Zero)
+            {
+                uint pid;
+                GetWindowThreadProcessId(w, out pid);
+                if (pid != OwnPid) return w;
+            }
+            return IntPtr.Zero;
+        }
+
         static List<IntPtr> Bars()
         {
             var list = new List<IntPtr>();
-            var main = FindWindowW("Shell_TrayWnd", null);
+            var main = ExplorerTray();
             if (main != IntPtr.Zero) list.Add(main);
             var next = IntPtr.Zero;
             while ((next = FindWindowExW(IntPtr.Zero, next, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero) list.Add(next); // other monitors
             return list;
         }
 
+        // Windows sends appbar calls to the first Shell_TrayWnd; the tray host steps aside for them so they reach Explorer directly.
         static int GetState()
         {
-            var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = FindWindowW("Shell_TrayWnd", null) };
-            return SHAppBarMessage(4, ref d).ToInt32(); // ABM_GETSTATE
+            var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = ExplorerTray() };
+            return TrayHost.Bypass(() => SHAppBarMessage(4, ref d).ToInt32()); // ABM_GETSTATE
         }
 
         static void SetState(int state)
         {
-            var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = FindWindowW("Shell_TrayWnd", null), lParam = (IntPtr)state };
-            SHAppBarMessage(10, ref d); // ABM_SETSTATE
+            var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = ExplorerTray(), lParam = (IntPtr)state };
+            TrayHost.Bypass(() => SHAppBarMessage(10, ref d)); // ABM_SETSTATE
         }
 
         // Hide: the taskbar is switched to auto-hide (so apps get its space) and its windows are hidden (so it never slides
@@ -437,7 +455,7 @@ namespace Slate
             {
                 var s = Store.Current.Settings;
                 // No taskbar to talk to yet (Explorer still starting, or restarting): change nothing, record nothing, try again next tick.
-                if (FindWindowW("Shell_TrayWnd", null) == IntPtr.Zero) return;
+                if (ExplorerTray() == IntPtr.Zero) return;
                 if (!Hidden && s.TaskbarStateBefore < 0)
                 {
                     s.TaskbarStateBefore = GetState() & 1; // 1 = it was already on auto-hide
@@ -463,7 +481,7 @@ namespace Slate
                 Hidden = false;
                 // Forget the saved setting only once it has really been put back. If Explorer is not there to hear it
                 // (sign-out, Explorer restarting), keep it: the next start of Slate finishes the job.
-                bool barThere = FindWindowW("Shell_TrayWnd", null) != IntPtr.Zero;
+                bool barThere = ExplorerTray() != IntPtr.Zero;
                 if (barThere && (s.TaskbarStateBefore != 0 || (GetState() & 1) == 0))
                 {
                     s.TaskbarStateBefore = -1;
@@ -477,16 +495,28 @@ namespace Slate
         public static void Enforce(bool wanted)
         {
             if (Paths.TestMode) return;
+            TrayHost.KeepFirst(); // the tray host (when on) back in front of Explorer's bar, checked on this existing tick rather than a timer of its own
             if (wanted)
             {
                 if (!Hidden) { Hide(); return; }
                 if (Peeking()) return; // the tray is being used: leave the taskbar up for now
                 var bars = Bars();
                 foreach (var b in bars) if (IsWindowVisible(b)) ShowWindow(b, 0);
-                if (bars.Count > 0 && (GetState() & 1) == 0) SetState(1); // Explorer restarted, or auto-hide was switched off elsewhere: reclaim the space again
+                // Explorer restarted, or auto-hide was switched off elsewhere: reclaim the space again. With the tray host on,
+                // each check makes the host step aside (Bypass), and tray calls landing then reach only Explorer, so it is
+                // checked when Explorer's bar is a new window (a restart) and otherwise only every StateEvery ticks.
+                var main = ExplorerTray();
+                if (bars.Count > 0 && (!TrayHost.Active || main != checkedBar || ++stateTicks >= StateEvery))
+                {
+                    checkedBar = main; stateTicks = 0;
+                    if ((GetState() & 1) == 0) SetState(1);
+                }
             }
-            else if (Hidden || Store.Current.Settings.TaskbarStateBefore >= 0) Restore(); // also heals a previous run that ended badly
+            else if (Hidden || Store.Current.Settings.TaskbarStateBefore >= 0) { checkedBar = IntPtr.Zero; Restore(); } // also heals a previous run that ended badly
         }
+        static IntPtr checkedBar; // Explorer's bar as of the last auto-hide check
+        static int stateTicks;
+        const int StateEvery = 60; // about a minute
 
         // With no taskbar there is no Start button: this presses the Windows key.
         public static void OpenStartMenu()
