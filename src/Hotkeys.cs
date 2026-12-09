@@ -199,7 +199,18 @@ namespace Slate
         public static bool ReservedByWindows(string combo)
         {
             uint m, v;
-            return TryParse(combo, out m, out v) && Reserved.Any(r => r[0] == m && r[1] == v);
+            return TryParse(combo, out m, out v) && (Reserved.Any(r => r[0] == m && r[1] == v) || (m == OfficeMods && OfficeKeys.IndexOf((char)v) >= 0));
+        }
+
+        // Ctrl+Alt+Shift+Win together is the "Office key" (a Hyper key sends exactly this). Windows holds these letters
+        // on it and starts an Office app (D is OneDrive, W is Word...) before any window sees the key, so Slate can
+        // never be given them, and pressing one while choosing a shortcut opens that app, or an error if it is missing.
+        public const uint OfficeMods = ModCtrl | ModAlt | ModShift | ModWin;
+        public const string OfficeKeys = "DLNOPTWXY ";
+        public const string OfficeKeysText = "D, L, N, O, P, T, W, X, Y and Space";
+        public static bool OfficeKeyHeld(ModifierKeys mods)
+        {
+            return mods == (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift | ModifierKeys.Windows);
         }
 
         static readonly uint[][] Common =

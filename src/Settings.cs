@@ -1172,11 +1172,12 @@ namespace Slate
             A11y.Help(key, "Press Enter, then the new keys. Escape cancels.");
             bool listening = false;
             string warned = null; // a common app shortcut pressed once; pressing it again saves it
+            bool officeWarned = false; // the Hyper key warning, once per capture
             // Every prompt on the button is also spoken: a screen reader user cannot see the face change.
             Action<string> say = t => { key.Content = t; Announce(t); };
             key.Click += (sender, e) =>
             {
-                listening = true; Capture(true); warned = null;
+                listening = true; Capture(true); warned = null; officeWarned = false;
                 say("Press keys...");
                 key.BorderBrush = (Brush)Ui.Res("Accent");
                 key.Focus();
@@ -1187,7 +1188,18 @@ namespace Slate
                 e.Handled = true;
                 var k = e.Key == Key.System ? e.SystemKey : e.Key;
                 if (k == Key.Escape) { listening = false; Capture(false); Announce("Cancelled"); Refresh(); return; }
-                if (k == Key.LeftCtrl || k == Key.RightCtrl || k == Key.LeftAlt || k == Key.RightAlt || k == Key.LeftShift || k == Key.RightShift || k == Key.LWin || k == Key.RWin) return;
+                if (k == Key.LeftCtrl || k == Key.RightCtrl || k == Key.LeftAlt || k == Key.RightAlt || k == Key.LeftShift || k == Key.RightShift || k == Key.LWin || k == Key.RWin)
+                {
+                    // All four held is a Hyper key. Windows takes some letters on it before this window can see them
+                    // (and opens an Office app), so the warning has to come now, while only the modifiers are down.
+                    if (!officeWarned && Hotkey.OfficeKeyHeld(Keyboard.Modifiers))
+                    {
+                        officeWarned = true;
+                        say("Not " + Hotkey.OfficeKeysText.Replace(" and Space", ""));
+                        ShowToast("With Ctrl, Alt, Shift and Win all held, Windows keeps " + Hotkey.OfficeKeysText + " to open Office apps. Any other key works.");
+                    }
+                    return;
+                }
                 var combo = Hotkey.Describe(Keyboard.Modifiers, k);
                 if (combo == null) { say("Add Ctrl, Alt or Shift"); return; }
                 if (Hotkey.ReservedByWindows(combo))
