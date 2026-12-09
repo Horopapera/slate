@@ -1192,7 +1192,7 @@ namespace Slate
                 {
                     // All four held is a Hyper key. Windows takes some letters on it before this window can see them
                     // (and opens an Office app), so the warning has to come now, while only the modifiers are down.
-                    if (!officeWarned && Hotkey.OfficeKeyHeld(Keyboard.Modifiers))
+                    if (!officeWarned && Hotkey.OfficeKeyHeld(Hotkey.HeldModifiers()))
                     {
                         officeWarned = true;
                         say("Not " + Hotkey.OfficeKeysText.Replace(" and Space", ""));
@@ -1200,7 +1200,7 @@ namespace Slate
                     }
                     return;
                 }
-                var combo = Hotkey.Describe(Keyboard.Modifiers, k);
+                var combo = Hotkey.Describe(Hotkey.HeldModifiers(), k);
                 if (combo == null) { say("Add Ctrl, Alt or Shift"); return; }
                 if (Hotkey.ReservedByWindows(combo))
                 {

@@ -23,8 +23,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Slate Setup")]
 [assembly: AssemblyProduct("Slate")]
-[assembly: AssemblyVersion("0.4.0.0")] // the same number as src\Program.cs
-[assembly: AssemblyFileVersion("0.4.0.0")]
+[assembly: AssemblyVersion("0.4.1.0")] // the same number as src\Program.cs
+[assembly: AssemblyFileVersion("0.4.1.0")]
 
 namespace SlateSetup
 {

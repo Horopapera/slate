@@ -208,6 +208,21 @@ namespace Slate
         public const uint OfficeMods = ModCtrl | ModAlt | ModShift | ModWin;
         public const string OfficeKeys = "DLNOPTWXY ";
         public const string OfficeKeysText = "D, L, N, O, P, T, W, X, Y and Space";
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+
+        // The modifiers held right now, Win included. WPF's Keyboard.Modifiers only ever reports Ctrl, Alt and Shift,
+        // so a shortcut chosen with the Win key (or a Hyper key) was saved without it and then never fired.
+        public static ModifierKeys HeldModifiers()
+        {
+            bool win = Keyboard.IsKeyDown(Key.LWin) || Keyboard.IsKeyDown(Key.RWin) || GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0;
+            return WithWin(Keyboard.Modifiers, win);
+        }
+
+        public static ModifierKeys WithWin(ModifierKeys mods, bool winDown)
+        {
+            return winDown ? mods | ModifierKeys.Windows : mods & ~ModifierKeys.Windows;
+        }
+
         public static bool OfficeKeyHeld(ModifierKeys mods)
         {
             return mods == (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift | ModifierKeys.Windows);

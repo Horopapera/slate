@@ -16,8 +16,8 @@ using System.Windows.Threading;
 [assembly: System.Reflection.AssemblyDescription("A glass side panel for your apps, and a clear desktop")]
 // Updates.Running reads this: it must match the release tag, or every copy offers itself the update it already is.
 // setup\Setup.cs carries the same number.
-[assembly: System.Reflection.AssemblyVersion("0.4.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.4.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.4.1.0")]
 
 namespace Slate
 {
@@ -735,6 +735,10 @@ namespace Slate
             Check(Hotkey.ReservedByWindows("Alt+Tab") && Hotkey.ReservedByWindows("Alt+Space") && Hotkey.ReservedByWindows("Alt+F4") && Hotkey.ReservedByWindows("Ctrl+Alt+Delete") && Hotkey.ReservedByWindows("Win+L") && !Hotkey.ReservedByWindows("Ctrl+Alt+Space"), "keys Windows keeps for itself are known");
             Check(Hotkey.ReservedByWindows("Ctrl+Alt+Shift+Win+D") && Hotkey.ReservedByWindows("Ctrl+Alt+Shift+Win+Space") && Hotkey.ReservedByWindows("Ctrl+Alt+Shift+Win+W") && !Hotkey.ReservedByWindows("Ctrl+Alt+Shift+Win+S") && !Hotkey.ReservedByWindows("Ctrl+Alt+Shift+D")
                   && Hotkey.OfficeKeyHeld(ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift | ModifierKeys.Windows) && !Hotkey.OfficeKeyHeld(ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift), "the letters Windows keeps on Ctrl+Alt+Shift+Win (the Office key) are refused, the rest are free");
+            var meh = ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift;
+            Check(Hotkey.Describe(Hotkey.WithWin(meh, true), Key.A) == "Ctrl+Alt+Shift+Win+A" && Hotkey.Describe(Hotkey.WithWin(meh, false), Key.A) == "Ctrl+Alt+Shift+A"
+                  && Hotkey.OfficeKeyHeld(Hotkey.WithWin(meh, true)) && Hotkey.WithWin(meh | ModifierKeys.Windows, false) == meh && (Hotkey.HeldModifiers() & ~(meh | ModifierKeys.Windows)) == 0,
+                  "a shortcut described with the Win key keeps it, and the live modifier read runs (that it sees Win can only be checked by hand)");
             Check(Hotkey.CommonAppShortcut("Ctrl+C") && Hotkey.CommonAppShortcut("Ctrl+Tab") && Hotkey.CommonAppShortcut("Alt+Left") && !Hotkey.CommonAppShortcut("Ctrl+Alt+C"), "keys most apps use get a warning");
             var ks = new Settings { Hotkey = "Ctrl+Alt+Space", SwitcherHotkey = "Alt+Oem3" };
             Check(Hotkey.ConflictWith(ks, "launcher", "ctrl+alt+space") == "panel" && Hotkey.ConflictWith(ks, "panel", "Ctrl+Alt+Space") == null && Hotkey.ConflictWith(ks, "tray", "Alt+Oem3") == "switcher" && Hotkey.ConflictWith(ks, "tray", "Ctrl+Alt+T") == null, "a shortcut already used by another Slate action is found, never the action itself");
